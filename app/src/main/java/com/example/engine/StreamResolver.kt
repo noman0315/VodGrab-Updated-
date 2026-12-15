@@ -12,13 +12,14 @@ import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONArray
 import org.json.JSONObject
 import java.net.URI
+import java.net.URLEncoder
 import java.util.Locale
 import java.util.concurrent.TimeUnit
 
 class StreamResolver {
     private val client = OkHttpClient.Builder()
-        .connectTimeout(12, TimeUnit.SECONDS)
-        .readTimeout(15, TimeUnit.SECONDS)
+        .connectTimeout(15, TimeUnit.SECONDS)
+        .readTimeout(20, TimeUnit.SECONDS)
         .followRedirects(true)
         .build()
 
@@ -78,9 +79,10 @@ class StreamResolver {
     }
 
     private fun resolveTwitch(url: String): MediaPreviewInfo {
+        // 1. Twitch Clip resolution (signed direct MP4 URL)
         val clipSlug = extractTwitchClipSlug(url)
         if (clipSlug != null) {
-            val query = JSONObject().apply {
+            val clipQuery = JSONObject().apply {
                 put("query", """
                     query {
                       clip(slug: "$clipSlug") {
@@ -90,17 +92,31 @@ class StreamResolver {
                         thumbnailURL
                         broadcaster { displayName }
                         videoQualities { quality sourceURL }
+                        playbackAccessToken(params: { platform: "web", playerBackend: "mediaplayer", playerType: "site" }) {
+                          signature
+                          value
+                        }
                       }
                     }
                 """.trimIndent())
             }
-            val body = postTwitchGql(query)
+            val body = postTwitchGql(clipQuery)
             val clipObj = body.optJSONObject("data")?.optJSONObject("clip")
             if (clipObj != null) {
                 val qualities = clipObj.optJSONArray("videoQualities")
                 val best = qualities?.optJSONObject(0)
                 val qualityLabel = best?.optString("quality")?.let { "${it}p" } ?: "1080p"
-                val streamUrl = best?.optString("sourceURL")?.takeIf { it.isNotBlank() }
+                val baseSourceUrl = best?.optString("sourceURL")?.takeIf { it.isNotBlank() }
+                val tokenObj = clipObj.optJSONObject("playbackAccessToken")
+                val sig = tokenObj?.optString("signature").orEmpty()
+                val tokenVal = tokenObj?.optString("value").orEmpty()
+                val signedClipUrl = if (baseSourceUrl != null && sig.isNotBlank() && tokenVal.isNotBlank()) {
+                    val encodedToken = URLEncoder.encode(tokenVal, "UTF-8")
+                    val sep = if (baseSourceUrl.contains("?")) "&" else "?"
+                    "$baseSourceUrl${sep}sig=$sig&token=$encodedToken"
+                } else {
+                    baseSourceUrl
+                }
                 val duration = clipObj.optLong("durationSeconds", 30L)
                 return MediaPreviewInfo(
                     sourceUrl = url,
@@ -111,15 +127,16 @@ class StreamResolver {
                     estimatedSizeBytes = duration * 750_000L,
                     resolution = qualityLabel,
                     thumbnailUrl = clipObj.optString("thumbnailURL").takeIf { it.isNotBlank() },
-                    streamUrl = streamUrl,
+                    streamUrl = signedClipUrl,
                     isClip = true
                 )
             }
         }
 
+        // 2. Twitch VOD resolution (real signed HLS .m3u8 URL from usher.ttvnw.net)
         val vodId = Regex("videos/(\\d+)").find(url)?.groupValues?.getOrNull(1)
         if (vodId != null) {
-            val query = JSONObject().apply {
+            val vodQuery = JSONObject().apply {
                 put("query", """
                     query {
                       video(id: "$vodId") {
@@ -129,11 +146,30 @@ class StreamResolver {
                         previewThumbnailURL(width: 640, height: 360)
                         owner { displayName }
                       }
+                      videoPlaybackAccessToken(
+                        id: "$vodId",
+                        params: { platform: "web", playerBackend: "mediaplayer", playerType: "site" }
+                      ) {
+                        value
+                        signature
+                      }
                     }
                 """.trimIndent())
             }
-            val body = postTwitchGql(query)
-            val video = body.optJSONObject("data")?.optJSONObject("video")
+            val body = postTwitchGql(vodQuery)
+            val data = body.optJSONObject("data")
+            val video = data?.optJSONObject("video")
+            val accessToken = data?.optJSONObject("videoPlaybackAccessToken")
+            val tokenValue = accessToken?.optString("value").orEmpty()
+            val sig = accessToken?.optString("signature").orEmpty()
+
+            val hlsUrl = if (tokenValue.isNotBlank() && sig.isNotBlank()) {
+                val encodedToken = URLEncoder.encode(tokenValue, "UTF-8")
+                "https://usher.ttvnw.net/vod/$vodId.m3u8?allow_source=true&allow_audio_only=true&fast_bread=true&p=${(100000..999999).random()}&player=twitchweb&sig=$sig&token=$encodedToken"
+            } else {
+                null
+            }
+
             if (video != null) {
                 val duration = video.optLong("lengthSeconds", 0L)
                 return MediaPreviewInfo(
@@ -142,19 +178,67 @@ class StreamResolver {
                     channel = video.optJSONObject("owner")?.optString("displayName", "Twitch") ?: "Twitch",
                     platform = PlatformType.TWITCH,
                     durationSeconds = duration,
-                    estimatedSizeBytes = duration * 900_000L,
-                    resolution = "1080p60",
+                    estimatedSizeBytes = duration * 850_000L,
+                    resolution = "1080p60 HLS",
                     thumbnailUrl = video.optString("previewThumbnailURL").takeIf { it.isNotBlank() },
-                    streamUrl = null,
+                    streamUrl = hlsUrl,
                     isClip = false
                 )
             }
         }
 
+        // 3. Twitch Live Channel resolution (real signed live HLS .m3u8 URL)
+        val channelLogin = extractChannelSlug(url)
+        if (channelLogin.isNotBlank()) {
+            val liveQuery = JSONObject().apply {
+                put("query", """
+                    query {
+                      user(login: "$channelLogin") {
+                        displayName
+                        stream {
+                          title
+                          previewImageURL(width: 640, height: 360)
+                        }
+                      }
+                      streamPlaybackAccessToken(
+                        channelName: "$channelLogin",
+                        params: { platform: "web", playerBackend: "mediaplayer", playerType: "site" }
+                      ) {
+                        value
+                        signature
+                      }
+                    }
+                """.trimIndent())
+            }
+            val body = postTwitchGql(liveQuery)
+            val data = body.optJSONObject("data")
+            val user = data?.optJSONObject("user")
+            val stream = user?.optJSONObject("stream")
+            val accessToken = data?.optJSONObject("streamPlaybackAccessToken")
+            val tokenValue = accessToken?.optString("value").orEmpty()
+            val sig = accessToken?.optString("signature").orEmpty()
+            val liveHlsUrl = if (tokenValue.isNotBlank() && sig.isNotBlank() && stream != null) {
+                val encodedToken = URLEncoder.encode(tokenValue, "UTF-8")
+                "https://usher.ttvnw.net/api/channel/hls/$channelLogin.m3u8?allow_source=true&fast_bread=true&p=${(100000..999999).random()}&sig=$sig&token=$encodedToken"
+            } else null
+
+            return MediaPreviewInfo(
+                sourceUrl = url,
+                title = stream?.optString("title", "$channelLogin Live Stream") ?: "$channelLogin (Twitch)",
+                channel = user?.optString("displayName", channelLogin) ?: channelLogin,
+                platform = PlatformType.TWITCH,
+                durationSeconds = 0L,
+                estimatedSizeBytes = 0L,
+                resolution = if (liveHlsUrl != null) "Live HLS" else "Offline",
+                thumbnailUrl = stream?.optString("previewImageURL")?.takeIf { it.isNotBlank() },
+                streamUrl = liveHlsUrl
+            )
+        }
+
         return MediaPreviewInfo(
             sourceUrl = url,
-            title = "Twitch Stream / VOD",
-            channel = extractChannelSlug(url),
+            title = "Twitch Stream",
+            channel = "Twitch",
             platform = PlatformType.TWITCH,
             durationSeconds = 0L,
             estimatedSizeBytes = 0L,
@@ -183,6 +267,10 @@ class StreamResolver {
                           createdAt
                           curator { displayName }
                           videoQualities { sourceURL }
+                          playbackAccessToken(params: { platform: "web", playerBackend: "mediaplayer", playerType: "site" }) {
+                            signature
+                            value
+                          }
                         }
                       }
                     }
@@ -198,7 +286,17 @@ class StreamResolver {
         for (i in 0 until edges.length()) {
             val node = edges.optJSONObject(i)?.optJSONObject("node") ?: continue
             val qualities = node.optJSONArray("videoQualities")
-            val playback = qualities?.optJSONObject(0)?.optString("sourceURL")?.takeIf { it.isNotBlank() }
+            val basePlayback = qualities?.optJSONObject(0)?.optString("sourceURL")?.takeIf { it.isNotBlank() }
+            val tokenObj = node.optJSONObject("playbackAccessToken")
+            val sig = tokenObj?.optString("signature").orEmpty()
+            val tokenVal = tokenObj?.optString("value").orEmpty()
+            val signedPlayback = if (basePlayback != null && sig.isNotBlank() && tokenVal.isNotBlank()) {
+                val encodedToken = URLEncoder.encode(tokenVal, "UTF-8")
+                val sep = if (basePlayback.contains("?")) "&" else "?"
+                "$basePlayback${sep}sig=$sig&token=$encodedToken"
+            } else {
+                basePlayback
+            }
             list.add(
                 ClipItem(
                     id = node.optString("slug", node.optString("id")),
@@ -210,7 +308,7 @@ class StreamResolver {
                     viewCount = node.optLong("viewCount", 0L),
                     thumbnailUrl = node.optString("thumbnailURL").takeIf { it.isNotBlank() },
                     clipUrl = node.optString("url", "https://clips.twitch.tv/${node.optString("slug")}"),
-                    playbackUrl = playback,
+                    playbackUrl = signedPlayback,
                     createdAt = node.optString("createdAt", "").take(10)
                 )
             )
@@ -223,6 +321,7 @@ class StreamResolver {
             .url("https://gql.twitch.tv/gql")
             .header("Client-ID", twitchClientId)
             .header("Accept", "application/json")
+            .header("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36")
             .post(payload.toString().toRequestBody(jsonMedia))
             .build()
         client.newCall(request).execute().use { resp ->
@@ -232,6 +331,7 @@ class StreamResolver {
     }
 
     private fun resolveKick(url: String): MediaPreviewInfo {
+        // 1. Kick Clip
         val clipId = Regex("[?&]clip=([\\w\\-]+)").find(url)?.groupValues?.getOrNull(1)
             ?: Regex("clips/([\\w\\-]+)").find(url)?.groupValues?.getOrNull(1)
         if (clipId != null) {
@@ -262,7 +362,69 @@ class StreamResolver {
             }
         }
 
+        // 2. Kick VOD (kick.com/video/<uuid>)
+        val videoUuid = Regex("/video/([a-fA-F0-9\\-]+)").find(url)?.groupValues?.getOrNull(1)
+        if (videoUuid != null) {
+            val request = Request.Builder()
+                .url("https://kick.com/api/v1/video/$videoUuid")
+                .header("Accept", "application/json")
+                .header("User-Agent", "Mozilla/5.0 (Android 14; VodGrab)")
+                .build()
+            runCatching {
+                client.newCall(request).execute().use { resp ->
+                    if (resp.isSuccessful) {
+                        val obj = JSONObject(resp.body?.string().orEmpty())
+                        val livestream = obj.optJSONObject("livestream")
+                        val source = obj.optString("source").takeIf { it.isNotBlank() }
+                        val durationMs = livestream?.optLong("duration", 0L) ?: 0L
+                        val durationSec = if (durationMs > 10_000L) durationMs / 1000L else durationMs
+                        return MediaPreviewInfo(
+                            sourceUrl = url,
+                            title = livestream?.optString("session_title", "Kick VOD") ?: "Kick VOD",
+                            channel = livestream?.optJSONObject("channel")?.optJSONObject("user")?.optString("username", "Kick") ?: "Kick",
+                            platform = PlatformType.KICK,
+                            durationSeconds = durationSec,
+                            estimatedSizeBytes = durationSec * 800_000L,
+                            resolution = "1080p60 HLS",
+                            thumbnailUrl = livestream?.optString("thumbnail")?.takeIf { it.isNotBlank() },
+                            streamUrl = source,
+                            isClip = false
+                        )
+                    }
+                }
+            }
+        }
+
+        // 3. Kick Live Channel (kick.com/<slug>)
         val slug = extractChannelSlug(url)
+        if (slug.isNotBlank()) {
+            val request = Request.Builder()
+                .url("https://kick.com/api/v2/channels/$slug")
+                .header("Accept", "application/json")
+                .header("User-Agent", "Mozilla/5.0 (Android 14; VodGrab)")
+                .build()
+            runCatching {
+                client.newCall(request).execute().use { resp ->
+                    if (resp.isSuccessful) {
+                        val obj = JSONObject(resp.body?.string().orEmpty())
+                        val playback = obj.optString("playback_url").takeIf { it.isNotBlank() }
+                        val live = obj.optJSONObject("livestream")
+                        return MediaPreviewInfo(
+                            sourceUrl = url,
+                            title = live?.optString("session_title", "$slug on Kick") ?: "$slug on Kick",
+                            channel = obj.optJSONObject("user")?.optString("username", slug) ?: slug,
+                            platform = PlatformType.KICK,
+                            durationSeconds = 0L,
+                            estimatedSizeBytes = 0L,
+                            resolution = if (playback != null) "Live HLS" else "Offline",
+                            thumbnailUrl = live?.optJSONObject("thumbnail")?.optString("url")?.takeIf { it.isNotBlank() },
+                            streamUrl = playback
+                        )
+                    }
+                }
+            }
+        }
+
         return MediaPreviewInfo(
             sourceUrl = url,
             title = "Kick Stream / VOD",

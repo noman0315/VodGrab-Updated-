@@ -7,16 +7,13 @@ import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.viewModels
-import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.outlined.AdUnits
 import androidx.compose.material.icons.outlined.Download
 import androidx.compose.material.icons.outlined.MovieCreation
 import androidx.compose.material.icons.outlined.Queue
 import androidx.compose.material.icons.outlined.Terminal
-import androidx.compose.material.icons.rounded.AdUnits
 import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.MovieCreation
 import androidx.compose.material.icons.rounded.Queue
@@ -43,10 +40,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.data.DownloadStatus
 import com.example.ui.MainTab
 import com.example.ui.VodGrabViewModel
-import com.example.ui.components.AdMobBannerSlot
-import com.example.ui.components.InterstitialAdPreviewDialog
 import com.example.ui.components.MediaPreviewDialog
-import com.example.ui.screens.AdsScreen
 import com.example.ui.screens.ClipsScreen
 import com.example.ui.screens.EngineScreen
 import com.example.ui.screens.GrabScreen
@@ -100,56 +94,52 @@ class MainActivity : ComponentActivity() {
                     containerColor = ObsidianBg,
                     snackbarHost = { SnackbarHost(snackbarHostState) },
                     bottomBar = {
-                        Column {
-                            AdMobBannerSlot(config = settings.adMobConfig)
-                            NavigationBar(
-                                containerColor = ObsidianSurface,
-                                contentColor = MaterialTheme.colorScheme.onSurface
-                            ) {
-                                val navItems = listOf(
-                                    Triple(MainTab.GRAB, stringResource(R.string.nav_grab), Icons.Rounded.Download to Icons.Outlined.Download),
-                                    Triple(MainTab.CLIPS, stringResource(R.string.nav_clips), Icons.Rounded.MovieCreation to Icons.Outlined.MovieCreation),
-                                    Triple(MainTab.QUEUE, stringResource(R.string.nav_queue), Icons.Rounded.Queue to Icons.Outlined.Queue),
-                                    Triple(MainTab.ENGINE, stringResource(R.string.nav_engine), Icons.Rounded.Terminal to Icons.Outlined.Terminal),
-                                    Triple(MainTab.ADS, stringResource(R.string.nav_ads), Icons.Rounded.AdUnits to Icons.Outlined.AdUnits)
-                                )
-                                navItems.forEach { (tab, label, icons) ->
-                                    val selected = uiState.selectedTab == tab
-                                    NavigationBarItem(
-                                        selected = selected,
-                                        onClick = { viewModel.selectTab(tab) },
-                                        modifier = Modifier.testTag("nav_${tab.name.lowercase()}"),
-                                        icon = {
-                                            if (tab == MainTab.QUEUE && activeCount > 0) {
-                                                BadgedBox(
-                                                    badge = {
-                                                        Badge(containerColor = ElectricCyan, contentColor = Color(0xFF041A21)) {
-                                                            Text(activeCount.toString())
-                                                        }
+                        NavigationBar(
+                            containerColor = ObsidianSurface,
+                            contentColor = MaterialTheme.colorScheme.onSurface
+                        ) {
+                            val navItems = listOf(
+                                Triple(MainTab.GRAB, stringResource(R.string.nav_grab), Icons.Rounded.Download to Icons.Outlined.Download),
+                                Triple(MainTab.CLIPS, stringResource(R.string.nav_clips), Icons.Rounded.MovieCreation to Icons.Outlined.MovieCreation),
+                                Triple(MainTab.QUEUE, stringResource(R.string.nav_queue), Icons.Rounded.Queue to Icons.Outlined.Queue),
+                                Triple(MainTab.ENGINE, stringResource(R.string.nav_engine), Icons.Rounded.Terminal to Icons.Outlined.Terminal)
+                            )
+                            navItems.forEach { (tab, label, icons) ->
+                                val selected = uiState.selectedTab == tab
+                                NavigationBarItem(
+                                    selected = selected,
+                                    onClick = { viewModel.selectTab(tab) },
+                                    modifier = Modifier.testTag("nav_${tab.name.lowercase()}"),
+                                    icon = {
+                                        if (tab == MainTab.QUEUE && activeCount > 0) {
+                                            BadgedBox(
+                                                badge = {
+                                                    Badge(containerColor = ElectricCyan, contentColor = Color(0xFF041A21)) {
+                                                        Text(activeCount.toString())
                                                     }
-                                                ) {
-                                                    Icon(
-                                                        imageVector = if (selected) icons.first else icons.second,
-                                                        contentDescription = label
-                                                    )
                                                 }
-                                            } else {
+                                            ) {
                                                 Icon(
                                                     imageVector = if (selected) icons.first else icons.second,
                                                     contentDescription = label
                                                 )
                                             }
-                                        },
-                                        label = { Text(label, style = MaterialTheme.typography.labelSmall) },
-                                        colors = NavigationBarItemDefaults.colors(
-                                            selectedIconColor = ElectricCyan,
-                                            selectedTextColor = ElectricCyan,
-                                            indicatorColor = ElectricCyan.copy(alpha = 0.16f),
-                                            unselectedIconColor = MaterialTheme.colorScheme.onSurfaceVariant,
-                                            unselectedTextColor = MaterialTheme.colorScheme.onSurfaceVariant
-                                        )
+                                        } else {
+                                            Icon(
+                                                imageVector = if (selected) icons.first else icons.second,
+                                                contentDescription = label
+                                            )
+                                        }
+                                    },
+                                    label = { Text(label, style = MaterialTheme.typography.labelSmall) },
+                                    colors = NavigationBarItemDefaults.colors(
+                                        selectedIconColor = ElectricCyan,
+                                        selectedTextColor = ElectricCyan,
+                                        indicatorColor = ElectricCyan.copy(alpha = 0.16f),
+                                        unselectedIconColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        unselectedTextColor = MaterialTheme.colorScheme.onSurfaceVariant
                                     )
-                                }
+                                )
                             }
                         }
                     }
@@ -198,12 +188,6 @@ class MainActivity : ComponentActivity() {
                             onCommandCopied = viewModel::notifyCommandCopied,
                             modifier = Modifier.padding(innerPadding)
                         )
-                        MainTab.ADS -> AdsScreen(
-                            settings = settings,
-                            onSaveConfig = viewModel::saveAdMobConfig,
-                            onPreviewInterstitial = viewModel::showInterstitialPreview,
-                            modifier = Modifier.padding(innerPadding)
-                        )
                     }
                 }
 
@@ -213,13 +197,6 @@ class MainActivity : ComponentActivity() {
                         info = preview,
                         onDismiss = viewModel::dismissPreview,
                         onDownloadClick = { viewModel.startDownloadFromPreview(preview) }
-                    )
-                }
-
-                if (uiState.showInterstitialPreview) {
-                    InterstitialAdPreviewDialog(
-                        config = settings.adMobConfig,
-                        onDismiss = viewModel::dismissInterstitialPreview
                     )
                 }
             }

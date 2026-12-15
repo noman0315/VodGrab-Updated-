@@ -31,7 +31,7 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 
 enum class MainTab {
-    GRAB, CLIPS, QUEUE, ENGINE, ADS
+    GRAB, CLIPS, QUEUE, ENGINE
 }
 
 data class VodGrabUiState(
@@ -52,10 +52,7 @@ data class VodGrabUiState(
     // yt-dlp Engine Optimizer
     val isCheckingYtDlp: Boolean = false,
     val latestRelease: YtDlpReleaseInfo? = null,
-    val ytDlpError: String? = null,
-
-    // AdMob preview state
-    val showInterstitialPreview: Boolean = false
+    val ytDlpError: String? = null
 )
 
 class VodGrabViewModel(application: Application) : AndroidViewModel(application) {
@@ -287,11 +284,11 @@ class VodGrabViewModel(application: Application) : AndroidViewModel(application)
                 dao.update(
                     savedRecord.copy(
                         statusName = DownloadStatus.FAILED.name,
-                        errorMessage = "Direct media stream not exposed by platform. Use the optimized yt-dlp command on the Engine tab for full VODs.",
+                        errorMessage = "Could not extract a playable stream URL. Check that this video/VOD is public (not subscriber-only) and try again.",
                         updatedAt = System.currentTimeMillis()
                     )
                 )
-                emitMessage("VOD queued as yt-dlp template — open Engine tab to copy optimized cut command.")
+                emitMessage("Stream link could not be extracted — verify the VOD or clip is public.")
                 return@launch
             }
 
@@ -488,26 +485,6 @@ class VodGrabViewModel(application: Application) : AndroidViewModel(application)
             segmentSeconds = s.segmentDurationSeconds,
             instantCleanup = s.instantTempCleanup
         )
-    }
-
-    // AdMob Settings
-    fun saveAdMobConfig(config: AdMobConfig) {
-        viewModelScope.launch {
-            settingsRepo.saveAdMobConfig(config)
-            emitMessage(if (config.testMode) "AdMob saved (Safe Test Mode)." else "Custom AdMob Unit IDs saved.")
-        }
-    }
-
-    fun showInterstitialPreview() {
-        if (!settings.value.adMobConfig.enabled) {
-            emitMessage("Enable Ad Slots first to preview interstitial.")
-            return
-        }
-        _uiState.update { it.copy(showInterstitialPreview = true) }
-    }
-
-    fun dismissInterstitialPreview() {
-        _uiState.update { it.copy(showInterstitialPreview = false) }
     }
 
     fun notifyCommandCopied() {
