@@ -187,7 +187,7 @@ class StreamResolver {
             }
         }
 
-        // 3. Twitch Live Channel resolution (real signed live HLS .m3u8 URL)
+        // 3. Twitch Live Channel resolution — with automatic fallback to latest VOD / Clip if offline
         val channelLogin = extractChannelSlug(url)
         if (channelLogin.isNotBlank()) {
             val liveQuery = JSONObject().apply {
@@ -198,6 +198,31 @@ class StreamResolver {
                         stream {
                           title
                           previewImageURL(width: 640, height: 360)
+                        }
+                        videos(first: 1, type: ARCHIVE, sort: TIME) {
+                          edges {
+                            node {
+                              id
+                              title
+                              lengthSeconds
+                              previewThumbnailURL(width: 640, height: 360)
+                            }
+                          }
+                        }
+                        clips(first: 1, criteria: { period: LAST_WEEK }) {
+                          edges {
+                            node {
+                              slug
+                              title
+                              durationSeconds
+                              thumbnailURL
+                              videoQualities { sourceURL }
+                              playbackAccessToken(params: { platform: "web", playerBackend: "mediaplayer", playerType: "site" }) {
+                                signature
+                                value
+                              }
+                            }
+                          }
                         }
                       }
                       streamPlaybackAccessToken(
@@ -213,25 +238,123 @@ class StreamResolver {
             val body = postTwitchGql(liveQuery)
             val data = body.optJSONObject("data")
             val user = data?.optJSONObject("user")
+            val displayName = user?.optString("displayName", channelLogin) ?: channelLogin
             val stream = user?.optJSONObject("stream")
-            val accessToken = data?.optJSONObject("streamPlaybackAccessToken")
-            val tokenValue = accessToken?.optString("value").orEmpty()
-            val sig = accessToken?.optString("signature").orEmpty()
-            val liveHlsUrl = if (tokenValue.isNotBlank() && sig.isNotBlank() && stream != null) {
-                val encodedToken = URLEncoder.encode(tokenValue, "UTF-8")
-                "https://usher.ttvnw.net/api/channel/hls/$channelLogin.m3u8?allow_source=true&fast_bread=true&p=${(100000..999999).random()}&sig=$sig&token=$encodedToken"
-            } else null
+
+            // 3a. If live right now, return live HLS stream
+            if (stream != null) {
+                val accessToken = data.optJSONObject("streamPlaybackAccessToken")
+                val tokenValue = accessToken?.optString("value").orEmpty()
+                val sig = accessToken?.optString("signature").orEmpty()
+                val liveHlsUrl = if (tokenValue.isNotBlank() && sig.isNotBlank()) {
+                    val encodedToken = URLEncoder.encode(tokenValue, "UTF-8")
+                    "https://usher.ttvnw.net/api/channel/hls/$channelLogin.m3u8?allow_source=true&fast_bread=true&p=${(100000..999999).random()}&sig=$sig&token=$encodedToken"
+                } else null
+                if (liveHlsUrl != null) {
+                    return MediaPreviewInfo(
+                        sourceUrl = url,
+                        title = stream.optString("title", "$displayName Live Stream"),
+                        channel = displayName,
+                        platform = PlatformType.TWITCH,
+                        durationSeconds = 0L,
+                        estimatedSizeBytes = 0L,
+                        resolution = "Live HLS",
+                        thumbnailUrl = stream.optString("previewImageURL").takeIf { it.isNotBlank() },
+                        streamUrl = liveHlsUrl
+                    )
+                }
+            }
+
+            // 3b. Offline fallback: grab the channel's latest past broadcast (VOD)
+            val latestVod = user?.optJSONObject("videos")
+                ?.optJSONArray("edges")
+                ?.optJSONObject(0)
+                ?.optJSONObject("node")
+            val latestVodId = latestVod?.optString("id")?.takeIf { it.isNotBlank() }
+            if (latestVodId != null) {
+                val tokenQuery = JSONObject().apply {
+                    put("query", """
+                        query {
+                          videoPlaybackAccessToken(
+                            id: "$latestVodId",
+                            params: { platform: "web", playerBackend: "mediaplayer", playerType: "site" }
+                          ) {
+                            value
+                            signature
+                          }
+                        }
+                    """.trimIndent())
+                }
+                val tokenBody = postTwitchGql(tokenQuery)
+                val accessToken = tokenBody.optJSONObject("data")?.optJSONObject("videoPlaybackAccessToken")
+                val tokenValue = accessToken?.optString("value").orEmpty()
+                val sig = accessToken?.optString("signature").orEmpty()
+                val vodHlsUrl = if (tokenValue.isNotBlank() && sig.isNotBlank()) {
+                    val encodedToken = URLEncoder.encode(tokenValue, "UTF-8")
+                    "https://usher.ttvnw.net/vod/$latestVodId.m3u8?allow_source=true&allow_audio_only=true&fast_bread=true&p=${(100000..999999).random()}&player=twitchweb&sig=$sig&token=$encodedToken"
+                } else null
+                val duration = latestVod.optLong("lengthSeconds", 0L)
+                if (vodHlsUrl != null) {
+                    return MediaPreviewInfo(
+                        sourceUrl = "https://www.twitch.tv/videos/$latestVodId",
+                        title = latestVod.optString("title", "$displayName Latest VOD"),
+                        channel = displayName,
+                        platform = PlatformType.TWITCH,
+                        durationSeconds = duration,
+                        estimatedSizeBytes = duration * 850_000L,
+                        resolution = "1080p60 HLS",
+                        thumbnailUrl = latestVod.optString("previewThumbnailURL").takeIf { it.isNotBlank() },
+                        streamUrl = vodHlsUrl,
+                        isClip = false
+                    )
+                }
+            }
+
+            // 3c. Fallback if no VOD archive: grab latest public clip
+            val latestClip = user?.optJSONObject("clips")
+                ?.optJSONArray("edges")
+                ?.optJSONObject(0)
+                ?.optJSONObject("node")
+            if (latestClip != null) {
+                val baseSourceUrl = latestClip.optJSONArray("videoQualities")
+                    ?.optJSONObject(0)
+                    ?.optString("sourceURL")
+                    ?.takeIf { it.isNotBlank() }
+                val tokenObj = latestClip.optJSONObject("playbackAccessToken")
+                val sig = tokenObj?.optString("signature").orEmpty()
+                val tokenVal = tokenObj?.optString("value").orEmpty()
+                val signedClipUrl = if (baseSourceUrl != null && sig.isNotBlank() && tokenVal.isNotBlank()) {
+                    val encodedToken = URLEncoder.encode(tokenVal, "UTF-8")
+                    val sep = if (baseSourceUrl.contains("?")) "&" else "?"
+                    "$baseSourceUrl${sep}sig=$sig&token=$encodedToken"
+                } else baseSourceUrl
+                if (signedClipUrl != null) {
+                    val duration = latestClip.optLong("durationSeconds", 30L)
+                    return MediaPreviewInfo(
+                        sourceUrl = url,
+                        title = latestClip.optString("title", "$displayName Latest Clip"),
+                        channel = displayName,
+                        platform = PlatformType.TWITCH,
+                        durationSeconds = duration,
+                        estimatedSizeBytes = duration * 750_000L,
+                        resolution = "1080p",
+                        thumbnailUrl = latestClip.optString("thumbnailURL").takeIf { it.isNotBlank() },
+                        streamUrl = signedClipUrl,
+                        isClip = true
+                    )
+                }
+            }
 
             return MediaPreviewInfo(
                 sourceUrl = url,
-                title = stream?.optString("title", "$channelLogin Live Stream") ?: "$channelLogin (Twitch)",
-                channel = user?.optString("displayName", channelLogin) ?: channelLogin,
+                title = "$displayName (Offline — no public VOD found)",
+                channel = displayName,
                 platform = PlatformType.TWITCH,
                 durationSeconds = 0L,
                 estimatedSizeBytes = 0L,
-                resolution = if (liveHlsUrl != null) "Live HLS" else "Offline",
-                thumbnailUrl = stream?.optString("previewImageURL")?.takeIf { it.isNotBlank() },
-                streamUrl = liveHlsUrl
+                resolution = "Offline",
+                thumbnailUrl = null,
+                streamUrl = null
             )
         }
 
