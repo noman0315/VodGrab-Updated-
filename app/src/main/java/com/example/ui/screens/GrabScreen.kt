@@ -1,0 +1,620 @@
+package com.example.ui.screens
+
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.AutoDelete
+import androidx.compose.material.icons.rounded.Bolt
+import androidx.compose.material.icons.rounded.ContentPaste
+import androidx.compose.material.icons.rounded.ContentCut
+import androidx.compose.material.icons.rounded.Download
+import androidx.compose.material.icons.rounded.Link
+import androidx.compose.material.icons.rounded.Visibility
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
+import androidx.compose.material3.SwitchDefaults
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.unit.dp
+import com.example.R
+import com.example.data.AppSettings
+import com.example.data.CutMode
+import com.example.ui.VodGrabUiState
+import com.example.ui.theme.ElectricCyan
+import com.example.ui.theme.ObsidianBorder
+import com.example.ui.theme.ObsidianSurface
+import com.example.ui.theme.ObsidianSurfaceVariant
+import com.example.ui.theme.ReclaimedEmerald
+import com.example.ui.theme.StreamViolet
+import com.example.util.Formatters
+
+@Composable
+fun GrabScreen(
+    uiState: VodGrabUiState,
+    settings: AppSettings,
+    totalReclaimedBytes: Long,
+    totalPartsSaved: Int,
+    activeJobCount: Int,
+    onUrlChange: (String) -> Unit,
+    onPasteText: (String) -> Unit,
+    onPreviewClick: () -> Unit,
+    onDownloadClick: () -> Unit,
+    onToggleAutoDownload: (Boolean) -> Unit,
+    onToggleInstantCleanup: (Boolean) -> Unit,
+    onUpdateCut: (CutMode, Int, String, String, Int) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val clipboard = LocalClipboardManager.current
+    val sizePresets = listOf(25, 50, 100, 250, 500)
+    val segmentPresets = listOf(30 to "30s", 60 to "1m", 300 to "5m", 900 to "15m", 1800 to "30m")
+
+    LazyColumn(
+        modifier = modifier.fillMaxSize(),
+        contentPadding = PaddingValues(16.dp),
+        verticalArrangement = Arrangement.spacedBy(16.dp)
+    ) {
+        // Hero Banner with generated studio waveform background
+        item {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(24.dp))
+                    .border(1.dp, ObsidianBorder, RoundedCornerShape(24.dp))
+            ) {
+                Image(
+                    painter = painterResource(id = R.drawable.vodgrab_hero_bg_1797308450720),
+                    contentDescription = null,
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier.matchParentSize()
+                )
+                Box(
+                    modifier = Modifier
+                        .matchParentSize()
+                        .background(
+                            Brush.horizontalGradient(
+                                listOf(
+                                    Color(0xE80B0F19),
+                                    Color(0xB80B0F19),
+                                    Color(0x660B0F19)
+                                )
+                            )
+                        )
+                )
+                Column(modifier = Modifier.padding(20.dp)) {
+                    Row(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(50))
+                            .background(ElectricCyan.copy(alpha = 0.16f))
+                            .border(1.dp, ElectricCyan.copy(alpha = 0.4f), RoundedCornerShape(50))
+                            .padding(horizontal = 10.dp, vertical = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.AutoDelete,
+                            contentDescription = null,
+                            tint = ElectricCyan,
+                            modifier = Modifier.size(13.dp)
+                        )
+                        Spacer(modifier = Modifier.width(5.dp))
+                        Text(
+                            text = stringResource(R.string.hero_badge),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = ElectricCyan,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+                    Spacer(modifier = Modifier.height(10.dp))
+                    Text(
+                        text = stringResource(R.string.hero_title),
+                        style = MaterialTheme.typography.displaySmall,
+                        color = Color.White
+                    )
+                    Spacer(modifier = Modifier.height(6.dp))
+                    Text(
+                        text = stringResource(R.string.hero_subtitle),
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = Color(0xFFCBD5E1)
+                    )
+                }
+            }
+        }
+
+        // Live Stats Strip
+        item {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                MetricTile(
+                    label = stringResource(R.string.stat_reclaimed),
+                    value = Formatters.formatBytes(totalReclaimedBytes),
+                    accent = ReclaimedEmerald,
+                    modifier = Modifier.weight(1f)
+                )
+                MetricTile(
+                    label = stringResource(R.string.stat_parts),
+                    value = totalPartsSaved.toString(),
+                    accent = ElectricCyan,
+                    modifier = Modifier.weight(1f)
+                )
+                MetricTile(
+                    label = stringResource(R.string.stat_active),
+                    value = activeJobCount.toString(),
+                    accent = StreamViolet,
+                    modifier = Modifier.weight(1f)
+                )
+            }
+        }
+
+        // URL Input & Auto-Paste Card
+        item {
+            Surface(
+                shape = RoundedCornerShape(22.dp),
+                color = ObsidianSurface,
+                border = androidx.compose.foundation.BorderStroke(1.dp, ObsidianBorder),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(modifier = Modifier.padding(16.dp)) {
+                    Text(
+                        text = stringResource(R.string.url_input_label),
+                        style = MaterialTheme.typography.titleMedium,
+                        color = MaterialTheme.colorScheme.onSurface
+                    )
+                    Spacer(modifier = Modifier.height(10.dp))
+                    OutlinedTextField(
+                        value = uiState.urlInput,
+                        onValueChange = onUrlChange,
+                        placeholder = {
+                            Text(
+                                text = stringResource(R.string.url_input_placeholder),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        },
+                        leadingIcon = {
+                            Icon(Icons.Rounded.Link, contentDescription = null, tint = ElectricCyan)
+                        },
+                        singleLine = true,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("url_input_field"),
+                        shape = RoundedCornerShape(14.dp),
+                        colors = OutlinedTextFieldDefaults.colors(
+                            focusedBorderColor = ElectricCyan,
+                            unfocusedBorderColor = ObsidianBorder,
+                            focusedContainerColor = ObsidianSurfaceVariant,
+                            unfocusedContainerColor = ObsidianSurfaceVariant
+                        )
+                    )
+                    Spacer(modifier = Modifier.height(12.dp))
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        OutlinedButton(
+                            onClick = {
+                                val text = clipboard.getText()?.text.orEmpty()
+                                onPasteText(text)
+                            },
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(48.dp)
+                                .testTag("paste_url_button"),
+                            shape = RoundedCornerShape(12.dp),
+                            border = androidx.compose.foundation.BorderStroke(1.dp, ObsidianBorder)
+                        ) {
+                            Icon(Icons.Rounded.ContentPaste, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text(stringResource(R.string.action_paste), style = MaterialTheme.typography.labelLarge)
+                        }
+
+                        OutlinedButton(
+                            onClick = onPreviewClick,
+                            enabled = !uiState.isResolvingPreview,
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(48.dp)
+                                .testTag("preview_url_button"),
+                            shape = RoundedCornerShape(12.dp),
+                            border = androidx.compose.foundation.BorderStroke(1.dp, StreamViolet.copy(alpha = 0.6f)),
+                            colors = ButtonDefaults.outlinedButtonColors(contentColor = Color(0xFFD8B4FE))
+                        ) {
+                            Icon(Icons.Rounded.Visibility, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text(stringResource(R.string.action_preview), style = MaterialTheme.typography.labelLarge)
+                        }
+                    }
+
+                    Spacer(modifier = Modifier.height(10.dp))
+
+                    Button(
+                        onClick = onDownloadClick,
+                        enabled = !uiState.isResolvingPreview,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(52.dp)
+                            .testTag("download_now_button"),
+                        shape = RoundedCornerShape(14.dp),
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = ElectricCyan,
+                            contentColor = Color(0xFF041A21)
+                        )
+                    ) {
+                        if (uiState.isResolvingPreview) {
+                            CircularProgressIndicator(
+                                color = Color(0xFF041A21),
+                                strokeWidth = 2.dp,
+                                modifier = Modifier.size(20.dp)
+                            )
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text("Resolving Stream...", style = MaterialTheme.typography.labelLarge)
+                        } else {
+                            Icon(Icons.Rounded.Download, contentDescription = null)
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text(stringResource(R.string.action_download), style = MaterialTheme.typography.labelLarge)
+                        }
+                    }
+                }
+            }
+        }
+
+        // Smart Size & Time Cutting Card
+        item {
+            Surface(
+                shape = RoundedCornerShape(22.dp),
+                color = ObsidianSurface,
+                border = androidx.compose.foundation.BorderStroke(1.dp, ObsidianBorder),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(modifier = Modifier.padding(16.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Icon(
+                            imageVector = Icons.Rounded.ContentCut,
+                            contentDescription = null,
+                            tint = StreamViolet,
+                            modifier = Modifier.size(20.dp)
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text(
+                            text = stringResource(R.string.cut_section_title),
+                            style = MaterialTheme.typography.titleMedium,
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                    }
+                    Spacer(modifier = Modifier.height(12.dp))
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        CutMode.entries.forEach { mode ->
+                            val selected = settings.defaultCutMode == mode
+                            Box(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .background(if (selected) ElectricCyan.copy(alpha = 0.18f) else ObsidianSurfaceVariant)
+                                    .border(
+                                        1.dp,
+                                        if (selected) ElectricCyan else ObsidianBorder,
+                                        RoundedCornerShape(12.dp)
+                                    )
+                                    .clickable {
+                                        onUpdateCut(
+                                            mode,
+                                            settings.maxPartSizeMb,
+                                            settings.timeStartText,
+                                            settings.timeEndText,
+                                            settings.segmentDurationSeconds
+                                        )
+                                    }
+                                    .padding(vertical = 10.dp)
+                                    .testTag("cut_mode_${mode.name.lowercase()}"),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text(
+                                    text = mode.displayName,
+                                    style = MaterialTheme.typography.labelLarge,
+                                    color = if (selected) ElectricCyan else MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        }
+                    }
+
+                    AnimatedVisibility(visible = settings.defaultCutMode == CutMode.SIZE) {
+                        Column(modifier = Modifier.padding(top = 14.dp)) {
+                            Text(
+                                text = stringResource(R.string.cut_size_label),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            Spacer(modifier = Modifier.height(8.dp))
+                            LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                items(sizePresets) { mb ->
+                                    val selected = settings.maxPartSizeMb == mb
+                                    Surface(
+                                        onClick = {
+                                            onUpdateCut(
+                                                CutMode.SIZE,
+                                                mb,
+                                                settings.timeStartText,
+                                                settings.timeEndText,
+                                                settings.segmentDurationSeconds
+                                            )
+                                        },
+                                        shape = RoundedCornerShape(10.dp),
+                                        color = if (selected) ReclaimedEmerald.copy(alpha = 0.2f) else ObsidianSurfaceVariant,
+                                        border = androidx.compose.foundation.BorderStroke(
+                                            1.dp,
+                                            if (selected) ReclaimedEmerald else ObsidianBorder
+                                        )
+                                    ) {
+                                        Text(
+                                            text = "$mb MB",
+                                            style = MaterialTheme.typography.labelMedium,
+                                            color = if (selected) ReclaimedEmerald else MaterialTheme.colorScheme.onSurface,
+                                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
+                                        )
+                                    }
+                                }
+                            }
+                            Spacer(modifier = Modifier.height(10.dp))
+                            OutlinedTextField(
+                                value = settings.maxPartSizeMb.toString(),
+                                onValueChange = { raw ->
+                                    val parsed = raw.filter { it.isDigit() }.toIntOrNull()
+                                    if (parsed != null && parsed in 1..2000) {
+                                        onUpdateCut(
+                                            CutMode.SIZE,
+                                            parsed,
+                                            settings.timeStartText,
+                                            settings.timeEndText,
+                                            settings.segmentDurationSeconds
+                                        )
+                                    }
+                                },
+                                label = { Text("Custom max size (MB)") },
+                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                                singleLine = true,
+                                modifier = Modifier.fillMaxWidth(),
+                                shape = RoundedCornerShape(12.dp)
+                            )
+                        }
+                    }
+
+                    AnimatedVisibility(visible = settings.defaultCutMode == CutMode.TIME) {
+                        Column(modifier = Modifier.padding(top = 14.dp)) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                OutlinedTextField(
+                                    value = settings.timeStartText,
+                                    onValueChange = {
+                                        onUpdateCut(
+                                            CutMode.TIME,
+                                            settings.maxPartSizeMb,
+                                            it,
+                                            settings.timeEndText,
+                                            settings.segmentDurationSeconds
+                                        )
+                                    },
+                                    label = { Text(stringResource(R.string.cut_time_start)) },
+                                    singleLine = true,
+                                    modifier = Modifier.weight(1f),
+                                    shape = RoundedCornerShape(12.dp)
+                                )
+                                OutlinedTextField(
+                                    value = settings.timeEndText,
+                                    onValueChange = {
+                                        onUpdateCut(
+                                            CutMode.TIME,
+                                            settings.maxPartSizeMb,
+                                            settings.timeStartText,
+                                            it,
+                                            settings.segmentDurationSeconds
+                                        )
+                                    },
+                                    label = { Text(stringResource(R.string.cut_time_end)) },
+                                    singleLine = true,
+                                    modifier = Modifier.weight(1f),
+                                    shape = RoundedCornerShape(12.dp)
+                                )
+                            }
+                            Spacer(modifier = Modifier.height(10.dp))
+                            Text(
+                                text = stringResource(R.string.cut_segment_label),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            Spacer(modifier = Modifier.height(6.dp))
+                            LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                items(segmentPresets) { (secs, label) ->
+                                    val selected = settings.segmentDurationSeconds == secs
+                                    Surface(
+                                        onClick = {
+                                            onUpdateCut(
+                                                CutMode.TIME,
+                                                settings.maxPartSizeMb,
+                                                settings.timeStartText,
+                                                settings.timeEndText,
+                                                secs
+                                            )
+                                        },
+                                        shape = RoundedCornerShape(10.dp),
+                                        color = if (selected) StreamViolet.copy(alpha = 0.22f) else ObsidianSurfaceVariant,
+                                        border = androidx.compose.foundation.BorderStroke(
+                                            1.dp,
+                                            if (selected) StreamViolet else ObsidianBorder
+                                        )
+                                    ) {
+                                        Text(
+                                            text = label,
+                                            style = MaterialTheme.typography.labelMedium,
+                                            color = if (selected) Color(0xFFE9D5FF) else MaterialTheme.colorScheme.onSurface,
+                                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // Automation & Instant Cleanup Toggles
+        item {
+            Surface(
+                shape = RoundedCornerShape(22.dp),
+                color = ObsidianSurface,
+                border = androidx.compose.foundation.BorderStroke(1.dp, ObsidianBorder),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    ToggleRow(
+                        icon = Icons.Rounded.Bolt,
+                        iconTint = ElectricCyan,
+                        title = stringResource(R.string.auto_download_label),
+                        subtitle = stringResource(R.string.auto_download_desc),
+                        checked = settings.autoDownloadOnPaste,
+                        onCheckedChange = onToggleAutoDownload,
+                        testTag = "auto_download_switch"
+                    )
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(1.dp)
+                            .background(ObsidianBorder)
+                    )
+                    ToggleRow(
+                        icon = Icons.Rounded.AutoDelete,
+                        iconTint = ReclaimedEmerald,
+                        title = stringResource(R.string.auto_clean_label),
+                        subtitle = stringResource(R.string.auto_clean_desc),
+                        checked = settings.instantTempCleanup,
+                        onCheckedChange = onToggleInstantCleanup,
+                        testTag = "instant_cleanup_switch"
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun MetricTile(
+    label: String,
+    value: String,
+    accent: Color,
+    modifier: Modifier = Modifier
+) {
+    Surface(
+        modifier = modifier,
+        shape = RoundedCornerShape(16.dp),
+        color = ObsidianSurface,
+        border = androidx.compose.foundation.BorderStroke(1.dp, ObsidianBorder)
+    ) {
+        Column(modifier = Modifier.padding(12.dp)) {
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1
+            )
+            Spacer(modifier = Modifier.height(4.dp))
+            Text(
+                text = value,
+                style = MaterialTheme.typography.titleLarge,
+                color = accent,
+                fontWeight = FontWeight.Bold
+            )
+        }
+    }
+}
+
+@Composable
+private fun ToggleRow(
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    iconTint: Color,
+    title: String,
+    subtitle: String,
+    checked: Boolean,
+    onCheckedChange: (Boolean) -> Unit,
+    testTag: String
+) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.SpaceBetween
+    ) {
+        Row(
+            modifier = Modifier.weight(1f).padding(end = 12.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(38.dp)
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(iconTint.copy(alpha = 0.14f)),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(icon, contentDescription = null, tint = iconTint, modifier = Modifier.size(20.dp))
+            }
+            Spacer(modifier = Modifier.width(12.dp))
+            Column {
+                Text(title, style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.onSurface)
+                Text(subtitle, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+        }
+        Switch(
+            checked = checked,
+            onCheckedChange = onCheckedChange,
+            modifier = Modifier.testTag(testTag),
+            colors = SwitchDefaults.colors(
+                checkedThumbColor = Color(0xFF041A21),
+                checkedTrackColor = iconTint
+            )
+        )
+    }
+}

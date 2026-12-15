@@ -1,0 +1,84 @@
+<resources>
+    <string name="app_name">VodGrab</string>
+    <string name="tagline">Instant Stream &amp; Clip Grabber</string>
+
+    <!-- Navigation -->
+    <string name="nav_grab">Grab</string>
+    <string name="nav_clips">Clips</string>
+    <string name="nav_queue">Queue</string>
+    <string name="nav_engine">Engine</string>
+    <string name="nav_ads">Ads</string>
+
+    <!-- Grab Dashboard -->
+    <string name="hero_badge">AUTO-CLEAN ENGINE</string>
+    <string name="hero_title">Paste a link. Grab it cleanly.</string>
+    <string name="hero_subtitle">Supports Twitch VODs, Kick streams, clips, and direct MP4/HLS URLs with instant temp-file cleanup after every part.</string>
+    <string name="url_input_label">Stream, VOD, or Clip URL</string>
+    <string name="url_input_placeholder">https://twitch.tv/videos/... or https://kick.com/...</string>
+    <string name="action_paste">Paste</string>
+    <string name="action_preview">Preview</string>
+    <string name="action_download">Download Now</string>
+    <string name="auto_download_label">Auto-download on paste</string>
+    <string name="auto_download_desc">Immediately resolves and queues any valid link pasted or shared.</string>
+    <string name="auto_clean_label">Instant temp cleanup</string>
+    <string name="auto_clean_desc">Deletes each temporary part immediately after saving to keep storage free.</string>
+    <string name="stat_reclaimed">Temp Reclaimed</string>
+    <string name="stat_parts">Parts Saved</string>
+    <string name="stat_active">Active Jobs</string>
+
+    <!-- Cutting Controls -->
+    <string name="cut_section_title">Smart Cutting</string>
+    <string name="cut_mode_none">Full Video</string>
+    <string name="cut_mode_size">Size Split</string>
+    <string name="cut_mode_time">Time Cut</string>
+    <string name="cut_size_label">Max Part Size (MB)</string>
+    <string name="cut_time_start">Start (HH:MM:SS)</string>
+    <string name="cut_time_end">End (HH:MM:SS)</string>
+    <string name="cut_segment_label">Segment Length</string>
+
+    <!-- Clips Explorer -->
+    <string name="clips_title">Twitch &amp; Kick Clips</string>
+    <string name="clips_subtitle">Fetch recent clips from any channel URL or username and grab them with one tap.</string>
+    <string name="platform_twitch">Twitch</string>
+    <string name="platform_kick">Kick</string>
+    <string name="channel_input_label">Channel Name or Clip URL</string>
+    <string name="action_fetch_clips">Fetch Clips</string>
+    <string name="clips_empty_title">Ready to discover clips</string>
+    <string name="clips_empty_desc">Enter a Twitch or Kick channel name (or paste a clip URL) to preview metadata and download instantly.</string>
+
+    <!-- Queue & Library -->
+    <string name="queue_title">Downloads &amp; Parts</string>
+    <string name="queue_empty_title">No downloads yet</string>
+    <string name="queue_empty_desc">Paste a video or clip link on the Grab tab to start downloading with automatic part cleanup.</string>
+    <string name="action_clear_temp">Purge Temp Cache</string>
+    <string name="temp_cache_label">Current temp cache</string>
+
+    <!-- Engine / yt-dlp Updates -->
+    <string name="engine_title">yt-dlp Engine Optimizer</string>
+    <string name="engine_subtitle">Check latest releases, pick your update channel, and generate optimized cutting commands with zero stale cache.</string>
+    <string name="action_check_update">Check for Updates</string>
+    <string name="channel_stable">Stable</string>
+    <string name="channel_nightly">Nightly</string>
+    <string name="auto_check_label">Auto-check daily</string>
+    <string name="optimized_flags_title">Optimized Flags</string>
+    <string name="action_copy_command">Copy Command</string>
+
+    <!-- AdMob Configuration -->
+    <string name="ads_title">AdMob Configuration</string>
+    <string name="ads_subtitle">Pre-loaded with Google test IDs so you can test banners and interstitials without a Play Console account.</string>
+    <string name="ads_enable_label">Enable Ad Slots</string>
+    <string name="ads_test_mode_label">Test Mode (Safe IDs)</string>
+    <string name="ads_app_id">AdMob App ID</string>
+    <string name="ads_banner_id">Banner Ad Unit ID</string>
+    <string name="ads_interstitial_id">Interstitial Ad Unit ID</string>
+    <string name="ads_rewarded_id">Rewarded Ad Unit ID</string>
+    <string name="action_save_ads">Save Ad Settings</string>
+    <string name="action_test_interstitial">Preview Interstitial</string>
+    <string name="action_reset_test_ids">Reset to Google Test IDs</string>
+
+    <!-- Preview Dialog -->
+    <string name="preview_title">Media Preview</string>
+    <string name="preview_close">Close preview</string>
+    <string name="preview_play">Play</string>
+    <string name="preview_pause">Pause</string>
+</resources>

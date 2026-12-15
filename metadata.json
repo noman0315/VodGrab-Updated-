@@ -1,0 +1,6 @@
+{
+  "name": "VodGrab",
+  "description": "Fast English stream and clip downloader with auto-paste capture, smart size and time cutting, instant temporary file cleanup, video preview, yt-dlp release tracking, and configurable AdMob slots.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

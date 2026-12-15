@@ -1,0 +1,520 @@
+package com.example.ui
+
+import android.app.Application
+import androidx.lifecycle.AndroidViewModel
+import androidx.lifecycle.viewModelScope
+import com.example.data.AdMobConfig
+import com.example.data.AppSettings
+import com.example.data.ClipItem
+import com.example.data.CutMode
+import com.example.data.DownloadRecord
+import com.example.data.DownloadStatus
+import com.example.data.MediaPreviewInfo
+import com.example.data.PlatformType
+import com.example.data.SettingsRepository
+import com.example.data.VodGrabDatabase
+import com.example.data.YtDlpChannel
+import com.example.data.YtDlpReleaseInfo
+import com.example.engine.ChunkedDownloadEngine
+import com.example.engine.StreamResolver
+import com.example.engine.YtDlpUpdateService
+import com.example.util.Formatters
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asSharedFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
+
+enum class MainTab {
+    GRAB, CLIPS, QUEUE, ENGINE, ADS
+}
+
+data class VodGrabUiState(
+    val selectedTab: MainTab = MainTab.GRAB,
+    val urlInput: String = "",
+    val isResolvingPreview: Boolean = false,
+    val activePreview: MediaPreviewInfo? = null,
+    val showPreviewDialog: Boolean = false,
+    val tempCacheBytes: Long = 0L,
+
+    // Clips Explorer
+    val clipPlatform: PlatformType = PlatformType.TWITCH,
+    val clipQuery: String = "",
+    val isLoadingClips: Boolean = false,
+    val clips: List<ClipItem> = emptyList(),
+    val clipsError: String? = null,
+
+    // yt-dlp Engine Optimizer
+    val isCheckingYtDlp: Boolean = false,
+    val latestRelease: YtDlpReleaseInfo? = null,
+    val ytDlpError: String? = null,
+
+    // AdMob preview state
+    val showInterstitialPreview: Boolean = false
+)
+
+class VodGrabViewModel(application: Application) : AndroidViewModel(application) {
+    private val settingsRepo = SettingsRepository(application)
+    private val dao = VodGrabDatabase.getInstance(application).downloadDao()
+    private val resolver = StreamResolver()
+    private val downloadEngine = ChunkedDownloadEngine(application)
+    private val ytDlpService = YtDlpUpdateService()
+
+    private val _uiState = MutableStateFlow(VodGrabUiState())
+    val uiState: StateFlow<VodGrabUiState> = _uiState.asStateFlow()
+
+    val settings: StateFlow<AppSettings> = settingsRepo.settingsFlow.stateIn(
+        scope = viewModelScope,
+        started = SharingStarted.WhileSubscribed(5000),
+        initialValue = AppSettings()
+    )
+
+    val downloads: StateFlow<List<DownloadRecord>> = dao.observeAll().stateIn(
+        scope = viewModelScope,
+        started = SharingStarted.WhileSubscribed(5000),
+        initialValue = emptyList()
+    )
+
+    val totalReclaimedBytes: StateFlow<Long> = dao.observeTotalReclaimedBytes().stateIn(
+        scope = viewModelScope,
+        started = SharingStarted.WhileSubscribed(5000),
+        initialValue = 0L
+    )
+
+    val totalPartsSaved: StateFlow<Int> = dao.observeTotalPartsSaved().stateIn(
+        scope = viewModelScope,
+        started = SharingStarted.WhileSubscribed(5000),
+        initialValue = 0
+    )
+
+    private val _messages = MutableSharedFlow<String>(extraBufferCapacity = 8)
+    val messages = _messages.asSharedFlow()
+
+    private val activeJobs = mutableMapOf<Long, Job>()
+    private var lastAutoProcessedUrl: String? = null
+
+    init {
+        refreshTempCacheSize()
+    }
+
+    fun selectTab(tab: MainTab) {
+        _uiState.update { it.copy(selectedTab = tab) }
+        if (tab == MainTab.QUEUE) refreshTempCacheSize()
+    }
+
+    fun onUrlInputChange(value: String) {
+        _uiState.update { it.copy(urlInput = value) }
+    }
+
+    fun handlePastedOrSharedText(rawText: String, fromShareIntent: Boolean = false) {
+        val extracted = Formatters.extractFirstUrl(rawText) ?: rawText.trim()
+        if (extracted.isBlank()) {
+            emitMessage("No valid URL found in clipboard.")
+            return
+        }
+        _uiState.update {
+            it.copy(
+                urlInput = extracted,
+                selectedTab = if (fromShareIntent) MainTab.GRAB else it.selectedTab
+            )
+        }
+        if (settings.value.autoDownloadOnPaste && Formatters.isValidVideoUrl(extracted)) {
+            if (extracted != lastAutoProcessedUrl || !fromShareIntent) {
+                lastAutoProcessedUrl = extracted
+                emitMessage("Link detected — auto-starting download with temp cleanup.")
+                startDownloadFromUrl(extracted)
+            }
+        } else {
+            emitMessage("Link pasted. Tap Preview or Download Now.")
+        }
+    }
+
+    fun previewCurrentUrl() {
+        val url = _uiState.value.urlInput.trim()
+        if (url.isBlank()) {
+            emitMessage("Paste a Twitch, Kick, or direct video link first.")
+            return
+        }
+        previewUrl(url)
+    }
+
+    fun previewUrl(url: String) {
+        viewModelScope.launch {
+            _uiState.update { it.copy(isResolvingPreview = true) }
+            resolver.resolvePreview(url)
+                .onSuccess { info ->
+                    _uiState.update {
+                        it.copy(
+                            isResolvingPreview = false,
+                            activePreview = info,
+                            showPreviewDialog = true
+                        )
+                    }
+                }
+                .onFailure { err ->
+                    _uiState.update { it.copy(isResolvingPreview = false) }
+                    emitMessage(err.message ?: "Unable to resolve media preview.")
+                }
+        }
+    }
+
+    fun previewClip(clip: ClipItem) {
+        val info = MediaPreviewInfo(
+            sourceUrl = clip.clipUrl,
+            title = clip.title,
+            channel = clip.channel,
+            platform = clip.platform,
+            durationSeconds = clip.durationSeconds,
+            estimatedSizeBytes = clip.durationSeconds * 700_000L,
+            resolution = "1080p",
+            thumbnailUrl = clip.thumbnailUrl,
+            streamUrl = clip.playbackUrl ?: clip.clipUrl,
+            isClip = true
+        )
+        _uiState.update { it.copy(activePreview = info, showPreviewDialog = true) }
+    }
+
+    fun previewSavedRecord(record: DownloadRecord) {
+        val info = MediaPreviewInfo(
+            sourceUrl = record.sourceUrl,
+            title = record.title,
+            channel = record.channel,
+            platform = record.platform,
+            durationSeconds = record.durationSeconds,
+            estimatedSizeBytes = record.savedBytes,
+            resolution = "Saved Part",
+            thumbnailUrl = record.thumbnailUrl,
+            streamUrl = record.lastPartPath ?: record.streamUrl,
+            isClip = false
+        )
+        _uiState.update { it.copy(activePreview = info, showPreviewDialog = true) }
+    }
+
+    fun dismissPreview() {
+        _uiState.update { it.copy(showPreviewDialog = false) }
+    }
+
+    fun startDownloadFromCurrentUrl() {
+        val url = _uiState.value.urlInput.trim()
+        if (url.isBlank()) {
+            emitMessage("Please enter or paste a valid video URL.")
+            return
+        }
+        startDownloadFromUrl(url)
+    }
+
+    fun startDownloadFromPreview(info: MediaPreviewInfo) {
+        _uiState.update { it.copy(showPreviewDialog = false) }
+        enqueueAndRun(info)
+    }
+
+    fun startDownloadFromClip(clip: ClipItem) {
+        val info = MediaPreviewInfo(
+            sourceUrl = clip.clipUrl,
+            title = clip.title,
+            channel = clip.channel,
+            platform = clip.platform,
+            durationSeconds = clip.durationSeconds,
+            estimatedSizeBytes = clip.durationSeconds * 700_000L,
+            resolution = "1080p",
+            thumbnailUrl = clip.thumbnailUrl,
+            streamUrl = clip.playbackUrl,
+            isClip = true
+        )
+        enqueueAndRun(info)
+    }
+
+    private fun startDownloadFromUrl(url: String) {
+        viewModelScope.launch {
+            _uiState.update { it.copy(isResolvingPreview = true) }
+            val resolved = resolver.resolvePreview(url).getOrElse {
+                MediaPreviewInfo(
+                    sourceUrl = url,
+                    title = "Stream Download",
+                    channel = resolver.detectPlatform(url).displayName,
+                    platform = resolver.detectPlatform(url),
+                    durationSeconds = 0L,
+                    estimatedSizeBytes = 0L,
+                    resolution = "Auto",
+                    thumbnailUrl = null,
+                    streamUrl = if (url.contains(".mp4") || url.contains(".webm")) url else null
+                )
+            }
+            _uiState.update { it.copy(isResolvingPreview = false) }
+            enqueueAndRun(resolved)
+        }
+    }
+
+    private fun enqueueAndRun(info: MediaPreviewInfo) {
+        val currentSettings = settings.value
+        val cutSummary = when (currentSettings.defaultCutMode) {
+            CutMode.NONE -> "Full video"
+            CutMode.SIZE -> "Split every ${currentSettings.maxPartSizeMb} MB"
+            CutMode.TIME -> "${currentSettings.timeStartText} → ${currentSettings.timeEndText}"
+        }
+
+        val initialRecord = DownloadRecord(
+            sourceUrl = info.sourceUrl,
+            streamUrl = info.streamUrl,
+            title = info.title,
+            channel = info.channel,
+            platformName = info.platform.name,
+            cutModeName = currentSettings.defaultCutMode.name,
+            statusName = DownloadStatus.RESOLVING.name,
+            progress = 0f,
+            partsCompleted = 0,
+            partsTotal = 1,
+            savedBytes = 0L,
+            tempReclaimedBytes = 0L,
+            lastPartPath = null,
+            thumbnailUrl = info.thumbnailUrl,
+            durationSeconds = info.durationSeconds,
+            cutSpecSummary = cutSummary
+        )
+
+        viewModelScope.launch {
+            val id = dao.insert(initialRecord)
+            val savedRecord = initialRecord.copy(id = id)
+            _uiState.update { it.copy(selectedTab = MainTab.QUEUE) }
+
+            val directStream = info.streamUrl
+            if (directStream.isNullOrBlank()) {
+                dao.update(
+                    savedRecord.copy(
+                        statusName = DownloadStatus.FAILED.name,
+                        errorMessage = "Direct media stream not exposed by platform. Use the optimized yt-dlp command on the Engine tab for full VODs.",
+                        updatedAt = System.currentTimeMillis()
+                    )
+                )
+                emitMessage("VOD queued as yt-dlp template — open Engine tab to copy optimized cut command.")
+                return@launch
+            }
+
+            val job = launch {
+                var latest = savedRecord
+                val result = downloadEngine.downloadWithSplitting(
+                    downloadUrl = directStream,
+                    title = info.title,
+                    cutMode = currentSettings.defaultCutMode,
+                    maxPartSizeMb = currentSettings.maxPartSizeMb,
+                    timeStartText = currentSettings.timeStartText,
+                    timeEndText = currentSettings.timeEndText,
+                    durationSeconds = info.durationSeconds,
+                    instantTempCleanup = currentSettings.instantTempCleanup
+                ) { update ->
+                    latest = latest.copy(
+                        statusName = update.status.name,
+                        progress = update.progress,
+                        partsCompleted = update.partsCompleted,
+                        partsTotal = update.partsTotal,
+                        savedBytes = update.savedBytes,
+                        tempReclaimedBytes = update.tempReclaimedBytes,
+                        lastPartPath = update.lastPartPath,
+                        updatedAt = System.currentTimeMillis()
+                    )
+                    dao.update(latest)
+                }
+
+                result.onSuccess { done ->
+                    refreshTempCacheSize()
+                    emitMessage(
+                        "Saved ${done.partsCompleted} part(s) • Reclaimed ${Formatters.formatBytes(done.tempReclaimedBytes)} temp storage."
+                    )
+                }.onFailure { err ->
+                    if (err is kotlinx.coroutines.CancellationException) {
+                        dao.update(
+                            latest.copy(
+                                statusName = DownloadStatus.CANCELLED.name,
+                                errorMessage = "Cancelled by user.",
+                                updatedAt = System.currentTimeMillis()
+                            )
+                        )
+                    } else {
+                        dao.update(
+                            latest.copy(
+                                statusName = DownloadStatus.FAILED.name,
+                                errorMessage = err.message ?: "Download failed.",
+                                updatedAt = System.currentTimeMillis()
+                            )
+                        )
+                        emitMessage(err.message ?: "Download failed.")
+                    }
+                    refreshTempCacheSize()
+                }
+                activeJobs.remove(id)
+            }
+            activeJobs[id] = job
+        }
+    }
+
+    fun cancelDownload(record: DownloadRecord) {
+        activeJobs[record.id]?.cancel()
+        activeJobs.remove(record.id)
+        viewModelScope.launch {
+            dao.update(
+                record.copy(
+                    statusName = DownloadStatus.CANCELLED.name,
+                    updatedAt = System.currentTimeMillis()
+                )
+            )
+            downloadEngine.purgeTempCache()
+            refreshTempCacheSize()
+        }
+    }
+
+    fun deleteRecord(record: DownloadRecord) {
+        activeJobs[record.id]?.cancel()
+        activeJobs.remove(record.id)
+        viewModelScope.launch {
+            dao.deleteById(record.id)
+        }
+    }
+
+    fun clearFinishedRecords() {
+        viewModelScope.launch {
+            dao.clearFinished()
+            emitMessage("Cleared finished downloads from history.")
+        }
+    }
+
+    fun purgeTempCache() {
+        val cleared = downloadEngine.purgeTempCache()
+        refreshTempCacheSize()
+        emitMessage("Purged ${Formatters.formatBytes(cleared)} of temporary cache.")
+    }
+
+    fun refreshTempCacheSize() {
+        _uiState.update { it.copy(tempCacheBytes = downloadEngine.getTempCacheSizeBytes()) }
+    }
+
+    // Settings updates
+    fun toggleAutoDownload(enabled: Boolean) {
+        viewModelScope.launch { settingsRepo.setAutoDownload(enabled) }
+    }
+
+    fun toggleInstantCleanup(enabled: Boolean) {
+        viewModelScope.launch { settingsRepo.setInstantTempCleanup(enabled) }
+    }
+
+    fun updateCutSettings(
+        mode: CutMode,
+        maxPartSizeMb: Int,
+        timeStart: String,
+        timeEnd: String,
+        segmentSeconds: Int
+    ) {
+        viewModelScope.launch {
+            settingsRepo.setCutConfig(mode, maxPartSizeMb, timeStart, timeEnd, segmentSeconds)
+        }
+    }
+
+    // Clips Explorer
+    fun selectClipPlatform(platform: PlatformType) {
+        _uiState.update { it.copy(clipPlatform = platform, clipsError = null) }
+    }
+
+    fun onClipQueryChange(query: String) {
+        _uiState.update { it.copy(clipQuery = query) }
+    }
+
+    fun fetchClips() {
+        val state = _uiState.value
+        if (state.clipQuery.isBlank()) {
+            emitMessage("Enter a ${state.clipPlatform.displayName} channel name or URL.")
+            return
+        }
+        viewModelScope.launch {
+            _uiState.update { it.copy(isLoadingClips = true, clipsError = null) }
+            resolver.fetchChannelClips(state.clipPlatform, state.clipQuery)
+                .onSuccess { list ->
+                    _uiState.update {
+                        it.copy(
+                            isLoadingClips = false,
+                            clips = list,
+                            clipsError = if (list.isEmpty()) "No public clips found for that channel this week." else null
+                        )
+                    }
+                }
+                .onFailure { err ->
+                    _uiState.update {
+                        it.copy(
+                            isLoadingClips = false,
+                            clipsError = err.message ?: "Failed to load clips."
+                        )
+                    }
+                }
+        }
+    }
+
+    // yt-dlp Engine Optimizer
+    fun updateYtDlpPreferences(channel: YtDlpChannel, autoCheck: Boolean) {
+        viewModelScope.launch { settingsRepo.setYtDlpPreferences(channel, autoCheck) }
+    }
+
+    fun checkYtDlpUpdates() {
+        val channel = settings.value.ytDlpChannel
+        viewModelScope.launch {
+            _uiState.update { it.copy(isCheckingYtDlp = true, ytDlpError = null) }
+            ytDlpService.checkLatestRelease(channel)
+                .onSuccess { info ->
+                    settingsRepo.recordYtDlpCheck(info.version, info.checkedAtMillis)
+                    _uiState.update { it.copy(isCheckingYtDlp = false, latestRelease = info) }
+                    emitMessage("Latest ${channel.displayName} release: ${info.version}")
+                }
+                .onFailure { err ->
+                    _uiState.update {
+                        it.copy(
+                            isCheckingYtDlp = false,
+                            ytDlpError = err.message ?: "Update check failed."
+                        )
+                    }
+                }
+        }
+    }
+
+    fun getOptimizedCommand(): String {
+        val s = settings.value
+        return ytDlpService.buildOptimizedCommand(
+            sourceUrl = _uiState.value.urlInput,
+            cutMode = s.defaultCutMode,
+            maxPartSizeMb = s.maxPartSizeMb,
+            timeStart = s.timeStartText,
+            timeEnd = s.timeEndText,
+            segmentSeconds = s.segmentDurationSeconds,
+            instantCleanup = s.instantTempCleanup
+        )
+    }
+
+    // AdMob Settings
+    fun saveAdMobConfig(config: AdMobConfig) {
+        viewModelScope.launch {
+            settingsRepo.saveAdMobConfig(config)
+            emitMessage(if (config.testMode) "AdMob saved (Safe Test Mode)." else "Custom AdMob Unit IDs saved.")
+        }
+    }
+
+    fun showInterstitialPreview() {
+        if (!settings.value.adMobConfig.enabled) {
+            emitMessage("Enable Ad Slots first to preview interstitial.")
+            return
+        }
+        _uiState.update { it.copy(showInterstitialPreview = true) }
+    }
+
+    fun dismissInterstitialPreview() {
+        _uiState.update { it.copy(showInterstitialPreview = false) }
+    }
+
+    fun notifyCommandCopied() {
+        emitMessage("Optimized yt-dlp command copied to clipboard.")
+    }
+
+    private fun emitMessage(text: String) {
+        _messages.tryEmit(text)
+    }
+}
