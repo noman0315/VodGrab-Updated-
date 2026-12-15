@@ -6,8 +6,15 @@
     <string name="nav_grab">Grab</string>
     <string name="nav_clips">Clips</string>
     <string name="nav_queue">Queue</string>
+    <string name="nav_files">Files</string>
     <string name="nav_engine">Engine</string>
     <string name="nav_ads">Ads</string>
+
+    <!-- Converted Files -->
+    <string name="files_title">Converted MP4 Files</string>
+    <string name="files_subtitle">Exact file names and storage locations for every rendered video part.</string>
+    <string name="files_empty_title">No converted videos yet</string>
+    <string name="files_empty_desc">Once a download or cut finishes, it automatically converts to MP4 and appears here with its exact location.</string>
 
     <!-- Grab Dashboard -->
     <string name="hero_badge">AUTO-CLEAN ENGINE</string>

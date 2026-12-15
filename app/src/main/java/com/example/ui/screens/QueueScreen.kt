@@ -23,6 +23,8 @@ import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.DownloadDone
 import androidx.compose.material.icons.rounded.ErrorOutline
+import androidx.compose.material.icons.rounded.Pause
+import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Visibility
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
@@ -63,6 +65,7 @@ fun QueueScreen(
     onPurgeTemp: () -> Unit,
     onClearFinished: () -> Unit,
     onPreviewRecord: (DownloadRecord) -> Unit,
+    onPauseResumeRecord: (DownloadRecord) -> Unit,
     onCancelRecord: (DownloadRecord) -> Unit,
     onDeleteRecord: (DownloadRecord) -> Unit,
     modifier: Modifier = Modifier
@@ -188,6 +191,7 @@ fun QueueScreen(
             DownloadRecordCard(
                 record = record,
                 onPreview = { onPreviewRecord(record) },
+                onPauseResume = { onPauseResumeRecord(record) },
                 onCancel = { onCancelRecord(record) },
                 onDelete = { onDeleteRecord(record) }
             )
@@ -199,6 +203,7 @@ fun QueueScreen(
 private fun DownloadRecordCard(
     record: DownloadRecord,
     onPreview: () -> Unit,
+    onPauseResume: () -> Unit,
     onCancel: () -> Unit,
     onDelete: () -> Unit
 ) {
@@ -206,13 +211,18 @@ private fun DownloadRecordCard(
         DownloadStatus.QUEUED,
         DownloadStatus.RESOLVING,
         DownloadStatus.DOWNLOADING,
+        DownloadStatus.PAUSED,
         DownloadStatus.SPLITTING,
+        DownloadStatus.CONVERTING_MP4,
         DownloadStatus.CLEANING_TEMP
     )
+    val isPaused = record.status == DownloadStatus.PAUSED
     val statusColor = when (record.status) {
         DownloadStatus.COMPLETED -> ReclaimedEmerald
         DownloadStatus.FAILED -> CoralError
         DownloadStatus.CANCELLED -> AmberWarn
+        DownloadStatus.PAUSED -> AmberWarn
+        DownloadStatus.CONVERTING_MP4 -> Color(0xFFD8B4FE)
         DownloadStatus.CLEANING_TEMP -> ReclaimedEmerald
         else -> ElectricCyan
     }
@@ -246,8 +256,20 @@ private fun DownloadRecordCard(
                         )
                     }
                 }
-                Row {
+                Row(verticalAlignment = Alignment.CenterVertically) {
                     if (isActive) {
+                        IconButton(
+                            onClick = onPauseResume,
+                            modifier = Modifier
+                                .size(36.dp)
+                                .testTag("pause_resume_button_${record.id}")
+                        ) {
+                            Icon(
+                                imageVector = if (isPaused) Icons.Rounded.PlayArrow else Icons.Rounded.Pause,
+                                contentDescription = if (isPaused) "Resume download" else "Pause download",
+                                tint = if (isPaused) ReclaimedEmerald else ElectricCyan
+                            )
+                        }
                         IconButton(onClick = onCancel, modifier = Modifier.size(36.dp)) {
                             Icon(Icons.Rounded.Cancel, contentDescription = "Cancel download", tint = AmberWarn)
                         }

@@ -20,7 +20,9 @@ enum class DownloadStatus(val displayName: String) {
     QUEUED("Queued"),
     RESOLVING("Resolving"),
     DOWNLOADING("Downloading"),
+    PAUSED("Paused"),
     SPLITTING("Cutting Part"),
+    CONVERTING_MP4("Converting MP4"),
     CLEANING_TEMP("Cleaning Temp"),
     COMPLETED("Completed"),
     FAILED("Failed"),
@@ -118,3 +120,21 @@ data class DownloadRecord(
     val status: DownloadStatus
         get() = DownloadStatus.entries.find { it.name == statusName } ?: DownloadStatus.QUEUED
 }
+
+@Entity(tableName = "converted_videos")
+data class ConvertedVideo(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0,
+    val fileName: String,
+    val locationPath: String,
+    val contentUri: String,
+    val formatLabel: String = "MP4",
+    val sizeBytes: Long = 0L,
+    val platformName: String = PlatformType.TWITCH.name,
+    val sourceTitle: String = "",
+    val partNumber: Int = 1,
+    val createdAt: Long = System.currentTimeMillis()
+) {
+    val platform: PlatformType
+        get() = PlatformType.entries.find { it.name == platformName } ?: PlatformType.DIRECT
+}
+

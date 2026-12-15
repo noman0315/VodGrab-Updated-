@@ -35,9 +35,29 @@ interface DownloadDao {
     fun observeTotalPartsSaved(): Flow<Int>
 }
 
-@Database(entities = [DownloadRecord::class], version = 1, exportSchema = false)
+@Dao
+interface ConvertedVideoDao {
+    @Query("SELECT * FROM converted_videos ORDER BY createdAt DESC")
+    fun observeAll(): Flow<List<ConvertedVideo>>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insert(video: ConvertedVideo): Long
+
+    @Query("DELETE FROM converted_videos WHERE id = :id")
+    suspend fun deleteById(id: Long)
+
+    @Query("DELETE FROM converted_videos")
+    suspend fun clearAll()
+}
+
+@Database(
+    entities = [DownloadRecord::class, ConvertedVideo::class],
+    version = 2,
+    exportSchema = false
+)
 abstract class VodGrabDatabase : RoomDatabase() {
     abstract fun downloadDao(): DownloadDao
+    abstract fun convertedVideoDao(): ConvertedVideoDao
 
     companion object {
         @Volatile

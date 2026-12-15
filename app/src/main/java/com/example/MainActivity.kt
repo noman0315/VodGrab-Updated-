@@ -14,10 +14,12 @@ import androidx.compose.material.icons.outlined.Download
 import androidx.compose.material.icons.outlined.MovieCreation
 import androidx.compose.material.icons.outlined.Queue
 import androidx.compose.material.icons.outlined.Terminal
+import androidx.compose.material.icons.outlined.VideoLibrary
 import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.MovieCreation
 import androidx.compose.material.icons.rounded.Queue
 import androidx.compose.material.icons.rounded.Terminal
+import androidx.compose.material.icons.rounded.VideoLibrary
 import androidx.compose.material3.Badge
 import androidx.compose.material3.BadgedBox
 import androidx.compose.material3.Icon
@@ -43,11 +45,13 @@ import com.example.ui.VodGrabViewModel
 import com.example.ui.components.MediaPreviewDialog
 import com.example.ui.screens.ClipsScreen
 import com.example.ui.screens.EngineScreen
+import com.example.ui.screens.FilesScreen
 import com.example.ui.screens.GrabScreen
 import com.example.ui.screens.QueueScreen
 import com.example.ui.theme.ElectricCyan
 import com.example.ui.theme.ObsidianBg
 import com.example.ui.theme.ObsidianSurface
+import com.example.ui.theme.ReclaimedEmerald
 import com.example.ui.theme.VodGrabTheme
 
 class MainActivity : ComponentActivity() {
@@ -63,6 +67,7 @@ class MainActivity : ComponentActivity() {
                 val uiState by viewModel.uiState.collectAsStateWithLifecycle()
                 val settings by viewModel.settings.collectAsStateWithLifecycle()
                 val downloads by viewModel.downloads.collectAsStateWithLifecycle()
+                val convertedVideos by viewModel.convertedVideos.collectAsStateWithLifecycle()
                 val totalReclaimed by viewModel.totalReclaimedBytes.collectAsStateWithLifecycle()
                 val totalParts by viewModel.totalPartsSaved.collectAsStateWithLifecycle()
                 val snackbarHostState = remember { SnackbarHostState() }
@@ -83,7 +88,9 @@ class MainActivity : ComponentActivity() {
                             DownloadStatus.QUEUED,
                             DownloadStatus.RESOLVING,
                             DownloadStatus.DOWNLOADING,
+                            DownloadStatus.PAUSED,
                             DownloadStatus.SPLITTING,
+                            DownloadStatus.CONVERTING_MP4,
                             DownloadStatus.CLEANING_TEMP
                         )
                     }
@@ -102,6 +109,7 @@ class MainActivity : ComponentActivity() {
                                 Triple(MainTab.GRAB, stringResource(R.string.nav_grab), Icons.Rounded.Download to Icons.Outlined.Download),
                                 Triple(MainTab.CLIPS, stringResource(R.string.nav_clips), Icons.Rounded.MovieCreation to Icons.Outlined.MovieCreation),
                                 Triple(MainTab.QUEUE, stringResource(R.string.nav_queue), Icons.Rounded.Queue to Icons.Outlined.Queue),
+                                Triple(MainTab.FILES, stringResource(R.string.nav_files), Icons.Rounded.VideoLibrary to Icons.Outlined.VideoLibrary),
                                 Triple(MainTab.ENGINE, stringResource(R.string.nav_engine), Icons.Rounded.Terminal to Icons.Outlined.Terminal)
                             )
                             navItems.forEach { (tab, label, icons) ->
@@ -111,24 +119,41 @@ class MainActivity : ComponentActivity() {
                                     onClick = { viewModel.selectTab(tab) },
                                     modifier = Modifier.testTag("nav_${tab.name.lowercase()}"),
                                     icon = {
-                                        if (tab == MainTab.QUEUE && activeCount > 0) {
-                                            BadgedBox(
-                                                badge = {
-                                                    Badge(containerColor = ElectricCyan, contentColor = Color(0xFF041A21)) {
-                                                        Text(activeCount.toString())
+                                        when {
+                                            tab == MainTab.QUEUE && activeCount > 0 -> {
+                                                BadgedBox(
+                                                    badge = {
+                                                        Badge(containerColor = ElectricCyan, contentColor = Color(0xFF041A21)) {
+                                                            Text(activeCount.toString())
+                                                        }
                                                     }
+                                                ) {
+                                                    Icon(
+                                                        imageVector = if (selected) icons.first else icons.second,
+                                                        contentDescription = label
+                                                    )
                                                 }
-                                            ) {
+                                            }
+                                            tab == MainTab.FILES && convertedVideos.isNotEmpty() -> {
+                                                BadgedBox(
+                                                    badge = {
+                                                        Badge(containerColor = ReclaimedEmerald, contentColor = Color(0xFF042117)) {
+                                                            Text(convertedVideos.size.toString())
+                                                        }
+                                                    }
+                                                ) {
+                                                    Icon(
+                                                        imageVector = if (selected) icons.first else icons.second,
+                                                        contentDescription = label
+                                                    )
+                                                }
+                                            }
+                                            else -> {
                                                 Icon(
                                                     imageVector = if (selected) icons.first else icons.second,
                                                     contentDescription = label
                                                 )
                                             }
-                                        } else {
-                                            Icon(
-                                                imageVector = if (selected) icons.first else icons.second,
-                                                contentDescription = label
-                                            )
                                         }
                                     },
                                     label = { Text(label, style = MaterialTheme.typography.labelSmall) },
@@ -175,8 +200,17 @@ class MainActivity : ComponentActivity() {
                             onPurgeTemp = viewModel::purgeTempCache,
                             onClearFinished = viewModel::clearFinishedRecords,
                             onPreviewRecord = viewModel::previewSavedRecord,
+                            onPauseResumeRecord = viewModel::togglePauseResume,
                             onCancelRecord = viewModel::cancelDownload,
                             onDeleteRecord = viewModel::deleteRecord,
+                            modifier = Modifier.padding(innerPadding)
+                        )
+                        MainTab.FILES -> FilesScreen(
+                            files = convertedVideos,
+                            onPreviewFile = viewModel::previewConvertedVideo,
+                            onDeleteFile = viewModel::deleteConvertedVideo,
+                            onClearAll = viewModel::clearAllConvertedVideos,
+                            onPathCopied = viewModel::notifyPathCopied,
                             modifier = Modifier.padding(innerPadding)
                         )
                         MainTab.ENGINE -> EngineScreen(

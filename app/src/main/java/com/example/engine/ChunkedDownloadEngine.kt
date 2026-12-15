@@ -2,6 +2,10 @@ package com.example.engine
 
 import android.content.ContentValues
 import android.content.Context
+import android.media.MediaCodec
+import android.media.MediaExtractor
+import android.media.MediaFormat
+import android.media.MediaMuxer
 import android.os.Build
 import android.os.Environment
 import android.provider.MediaStore
@@ -9,14 +13,17 @@ import com.example.data.CutMode
 import com.example.data.DownloadStatus
 import com.example.util.Formatters
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
+import okhttp3.ConnectionPool
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import java.io.File
 import java.io.FileInputStream
 import java.io.FileOutputStream
 import java.net.URI
+import java.nio.ByteBuffer
 import java.util.Locale
 import java.util.concurrent.TimeUnit
 import kotlin.coroutines.coroutineContext
@@ -32,14 +39,27 @@ data class DownloadProgressUpdate(
     val message: String? = null
 )
 
+data class SavedPartInfo(
+    val fileName: String,
+    val locationPath: String,
+    val contentUri: String,
+    val sizeBytes: Long,
+    val formatLabel: String,
+    val partNumber: Int
+)
+
 private data class HlsSegment(val url: String, val durationSeconds: Double)
 
 class ChunkedDownloadEngine(private val context: Context) {
     private val client = OkHttpClient.Builder()
+        .connectionPool(ConnectionPool(8, 2, TimeUnit.MINUTES))
         .connectTimeout(15, TimeUnit.SECONDS)
         .readTimeout(60, TimeUnit.SECONDS)
+        .retryOnConnectionFailure(true)
         .followRedirects(true)
         .build()
+
+    private val ioBufferSize = 128 * 1024
 
     private val tempDir: File
         get() = File(context.cacheDir, "vodgrab_tmp").apply { mkdirs() }
@@ -71,6 +91,8 @@ class ChunkedDownloadEngine(private val context: Context) {
         timeEndText: String,
         durationSeconds: Long,
         instantTempCleanup: Boolean,
+        isPaused: () -> Boolean,
+        onPartSaved: suspend (SavedPartInfo) -> Unit,
         onProgress: suspend (DownloadProgressUpdate) -> Unit
     ): Result<DownloadProgressUpdate> = withContext(Dispatchers.IO) {
         runCatching {
@@ -84,6 +106,8 @@ class ChunkedDownloadEngine(private val context: Context) {
                     timeStartText = timeStartText,
                     timeEndText = timeEndText,
                     instantTempCleanup = instantTempCleanup,
+                    isPaused = isPaused,
+                    onPartSaved = onPartSaved,
                     onProgress = onProgress
                 )
             } else {
@@ -96,9 +120,39 @@ class ChunkedDownloadEngine(private val context: Context) {
                     timeEndText = timeEndText,
                     durationSeconds = durationSeconds,
                     instantTempCleanup = instantTempCleanup,
+                    isPaused = isPaused,
+                    onPartSaved = onPartSaved,
                     onProgress = onProgress
                 )
             }
+        }
+    }
+
+    private suspend fun awaitWhilePaused(
+        isPaused: () -> Boolean,
+        currentProgress: Float,
+        partsCompleted: Int,
+        partsTotal: Int,
+        savedBytes: Long,
+        tempReclaimedBytes: Long,
+        lastPartPath: String?,
+        onProgress: suspend (DownloadProgressUpdate) -> Unit
+    ) {
+        if (!isPaused()) return
+        onProgress(
+            DownloadProgressUpdate(
+                status = DownloadStatus.PAUSED,
+                progress = currentProgress,
+                partsCompleted = partsCompleted,
+                partsTotal = partsTotal,
+                savedBytes = savedBytes,
+                tempReclaimedBytes = tempReclaimedBytes,
+                lastPartPath = lastPartPath
+            )
+        )
+        while (isPaused()) {
+            coroutineContext.ensureActive()
+            delay(180L)
         }
     }
 
@@ -110,6 +164,8 @@ class ChunkedDownloadEngine(private val context: Context) {
         timeStartText: String,
         timeEndText: String,
         instantTempCleanup: Boolean,
+        isPaused: () -> Boolean,
+        onPartSaved: suspend (SavedPartInfo) -> Unit,
         onProgress: suspend (DownloadProgressUpdate) -> Unit
     ): DownloadProgressUpdate {
         val safeName = Formatters.sanitizeFileName(title)
@@ -139,15 +195,28 @@ class ChunkedDownloadEngine(private val context: Context) {
         var totalReclaimed = 0L
         var lastUriString: String? = null
         var partNumber = 1
-        var currentTempFile = newTempFile(safeName, partNumber, "ts")
-        var currentOut = FileOutputStream(currentTempFile)
+        var currentTempTs = newTempFile(safeName, partNumber, "ts")
+        var currentOut = FileOutputStream(currentTempTs)
         var currentPartBytes = 0L
         var estimatedTotalParts = 1
+        val buffer = ByteArray(ioBufferSize)
 
         try {
             val totalSegments = selectedSegments.size
             for ((index, segment) in selectedSegments.withIndex()) {
                 coroutineContext.ensureActive()
+                val progressFraction = (index + 1).toFloat() / totalSegments
+
+                awaitWhilePaused(
+                    isPaused = isPaused,
+                    currentProgress = progressFraction.coerceIn(0f, 0.98f),
+                    partsCompleted = partNumber - 1,
+                    partsTotal = estimatedTotalParts.coerceAtLeast(partNumber),
+                    savedBytes = totalSaved + currentPartBytes,
+                    tempReclaimedBytes = totalReclaimed,
+                    lastPartPath = lastUriString,
+                    onProgress = onProgress
+                )
 
                 val segReq = Request.Builder()
                     .url(segment.url)
@@ -159,9 +228,18 @@ class ChunkedDownloadEngine(private val context: Context) {
                         error("Segment HTTP ${resp.code} while downloading stream part $partNumber.")
                     }
                     val input = resp.body?.byteStream() ?: error("Empty segment body.")
-                    val buffer = ByteArray(64 * 1024)
                     while (true) {
                         coroutineContext.ensureActive()
+                        awaitWhilePaused(
+                            isPaused = isPaused,
+                            currentProgress = progressFraction.coerceIn(0f, 0.98f),
+                            partsCompleted = partNumber - 1,
+                            partsTotal = estimatedTotalParts.coerceAtLeast(partNumber),
+                            savedBytes = totalSaved + currentPartBytes,
+                            tempReclaimedBytes = totalReclaimed,
+                            lastPartPath = lastUriString,
+                            onProgress = onProgress
+                        )
                         val read = input.read(buffer)
                         if (read == -1) break
                         currentOut.write(buffer, 0, read)
@@ -169,7 +247,6 @@ class ChunkedDownloadEngine(private val context: Context) {
                     }
                 }
 
-                val progressFraction = (index + 1).toFloat() / totalSegments
                 onProgress(
                     DownloadProgressUpdate(
                         status = DownloadStatus.DOWNLOADING,
@@ -187,63 +264,55 @@ class ChunkedDownloadEngine(private val context: Context) {
                     currentOut.flush()
                     currentOut.close()
 
-                    val partLabel = "_part${partNumber.toString().padStart(2, '0')}"
-                    lastUriString = savePartToMediaStore(
-                        tempFile = currentTempFile,
-                        displayName = "${safeName}${partLabel}.ts",
-                        mimeType = "video/mp2t"
+                    val finalizeResult = convertAndSaveHlsPart(
+                        tempTs = currentTempTs,
+                        safeName = safeName,
+                        partNumber = partNumber,
+                        progressFraction = progressFraction.coerceIn(0f, 0.98f),
+                        totalSavedSoFar = totalSaved,
+                        totalReclaimedSoFar = totalReclaimed,
+                        estimatedParts = partNumber + 1,
+                        instantTempCleanup = instantTempCleanup,
+                        onPartSaved = onPartSaved,
+                        onProgress = onProgress
                     )
-                    totalSaved += currentPartBytes
-
-                    if (instantTempCleanup && currentTempFile.exists()) {
-                        onProgress(
-                            DownloadProgressUpdate(
-                                status = DownloadStatus.CLEANING_TEMP,
-                                progress = progressFraction.coerceIn(0f, 0.98f),
-                                partsCompleted = partNumber,
-                                partsTotal = partNumber + 1,
-                                savedBytes = totalSaved,
-                                tempReclaimedBytes = totalReclaimed,
-                                lastPartPath = lastUriString
-                            )
-                        )
-                        val tmpSize = currentTempFile.length()
-                        if (currentTempFile.delete()) {
-                            totalReclaimed += tmpSize
-                        }
-                    }
+                    totalSaved = finalizeResult.first
+                    totalReclaimed = finalizeResult.second
+                    lastUriString = finalizeResult.third
 
                     partNumber++
                     estimatedTotalParts = partNumber
-                    currentTempFile = newTempFile(safeName, partNumber, "ts")
-                    currentOut = FileOutputStream(currentTempFile)
+                    currentTempTs = newTempFile(safeName, partNumber, "ts")
+                    currentOut = FileOutputStream(currentTempTs)
                     currentPartBytes = 0L
                 }
             }
 
-            // Flush final part
+            // Flush, convert to MP4, save, and clean temp for the final part
             currentOut.flush()
             currentOut.close()
-            if (currentPartBytes > 0L && currentTempFile.exists()) {
-                val partLabel = if (partNumber > 1) "_part${partNumber.toString().padStart(2, '0')}" else ""
-                lastUriString = savePartToMediaStore(
-                    tempFile = currentTempFile,
-                    displayName = "${safeName}${partLabel}.ts",
-                    mimeType = "video/mp2t"
+            if (currentPartBytes > 0L && currentTempTs.exists()) {
+                val finalizeResult = convertAndSaveHlsPart(
+                    tempTs = currentTempTs,
+                    safeName = safeName,
+                    partNumber = partNumber,
+                    progressFraction = 0.99f,
+                    totalSavedSoFar = totalSaved,
+                    totalReclaimedSoFar = totalReclaimed,
+                    estimatedParts = partNumber,
+                    instantTempCleanup = instantTempCleanup,
+                    onPartSaved = onPartSaved,
+                    onProgress = onProgress
                 )
-                totalSaved += currentPartBytes
-                if (instantTempCleanup) {
-                    val tmpSize = currentTempFile.length()
-                    if (currentTempFile.delete()) {
-                        totalReclaimed += tmpSize
-                    }
-                }
+                totalSaved = finalizeResult.first
+                totalReclaimed = finalizeResult.second
+                lastUriString = finalizeResult.third
             }
         } finally {
             runCatching { currentOut.close() }
-            if (instantTempCleanup && currentTempFile.exists()) {
-                val rem = currentTempFile.length()
-                if (currentTempFile.delete()) {
+            if (instantTempCleanup && currentTempTs.exists()) {
+                val rem = currentTempTs.length()
+                if (currentTempTs.delete()) {
                     totalReclaimed += rem
                 }
             }
@@ -260,6 +329,149 @@ class ChunkedDownloadEngine(private val context: Context) {
         )
         onProgress(finalState)
         return finalState
+    }
+
+    private suspend fun convertAndSaveHlsPart(
+        tempTs: File,
+        safeName: String,
+        partNumber: Int,
+        progressFraction: Float,
+        totalSavedSoFar: Long,
+        totalReclaimedSoFar: Long,
+        estimatedParts: Int,
+        instantTempCleanup: Boolean,
+        onPartSaved: suspend (SavedPartInfo) -> Unit,
+        onProgress: suspend (DownloadProgressUpdate) -> Unit
+    ): Triple<Long, Long, String?> {
+        var reclaimed = totalReclaimedSoFar
+        val partLabel = "_part${partNumber.toString().padStart(2, '0')}"
+        val tempMp4 = File(tempDir, "${safeName}${partLabel}_${System.currentTimeMillis()}.converted.mp4.tmp")
+
+        onProgress(
+            DownloadProgressUpdate(
+                status = DownloadStatus.CONVERTING_MP4,
+                progress = progressFraction,
+                partsCompleted = partNumber - 1,
+                partsTotal = estimatedParts,
+                savedBytes = totalSavedSoFar + tempTs.length(),
+                tempReclaimedBytes = reclaimed,
+                lastPartPath = null
+            )
+        )
+
+        val remuxedOk = remuxToMp4(inputFile = tempTs, outputMp4 = tempMp4) && tempMp4.exists() && tempMp4.length() > 0L
+        val fileToSave = if (remuxedOk) tempMp4 else tempTs
+        val ext = if (remuxedOk) "mp4" else "ts"
+        val mimeType = if (remuxedOk) "video/mp4" else "video/mp2t"
+        val displayName = "${safeName}${partLabel}.$ext"
+        val finalSize = fileToSave.length()
+
+        val savedUri = savePartToMediaStore(
+            tempFile = fileToSave,
+            displayName = displayName,
+            mimeType = mimeType
+        )
+        val locationPath = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            "Movies/VodGrab/$displayName"
+        } else {
+            File(context.getExternalFilesDir(Environment.DIRECTORY_MOVIES), "VodGrab/$displayName").absolutePath
+        }
+
+        onPartSaved(
+            SavedPartInfo(
+                fileName = displayName,
+                locationPath = locationPath,
+                contentUri = savedUri,
+                sizeBytes = finalSize,
+                formatLabel = ext.uppercase(Locale.US),
+                partNumber = partNumber
+            )
+        )
+
+        if (instantTempCleanup) {
+            onProgress(
+                DownloadProgressUpdate(
+                    status = DownloadStatus.CLEANING_TEMP,
+                    progress = progressFraction,
+                    partsCompleted = partNumber,
+                    partsTotal = estimatedParts,
+                    savedBytes = totalSavedSoFar + finalSize,
+                    tempReclaimedBytes = reclaimed,
+                    lastPartPath = savedUri
+                )
+            )
+            if (tempTs.exists()) {
+                val sz = tempTs.length()
+                if (tempTs.delete()) reclaimed += sz
+            }
+            if (tempMp4.exists()) {
+                val sz = tempMp4.length()
+                if (tempMp4.delete()) reclaimed += sz
+            }
+        }
+
+        return Triple(totalSavedSoFar + finalSize, reclaimed, savedUri)
+    }
+
+    /**
+     * Lossless native Android remuxer (MediaExtractor -> MediaMuxer).
+     * Converts cut MPEG-TS segments straight into a real .mp4 file without slow re-encoding.
+     */
+    private fun remuxToMp4(inputFile: File, outputMp4: File): Boolean {
+        var extractor: MediaExtractor? = null
+        var muxer: MediaMuxer? = null
+        return try {
+            extractor = MediaExtractor().apply { setDataSource(inputFile.absolutePath) }
+            val trackCount = extractor.trackCount
+            if (trackCount == 0) return false
+
+            muxer = MediaMuxer(outputMp4.absolutePath, MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4)
+            val trackIndexMap = mutableMapOf<Int, Int>()
+            var maxBufferSize = 512 * 1024
+
+            for (i in 0 until trackCount) {
+                val format = extractor.getTrackFormat(i)
+                val mime = format.getString(MediaFormat.KEY_MIME).orEmpty()
+                if (mime.startsWith("video/") || mime.startsWith("audio/")) {
+                    extractor.selectTrack(i)
+                    val dstIndex = muxer.addTrack(format)
+                    trackIndexMap[i] = dstIndex
+                    if (format.containsKey(MediaFormat.KEY_MAX_INPUT_SIZE)) {
+                        val size = format.getInteger(MediaFormat.KEY_MAX_INPUT_SIZE)
+                        if (size > maxBufferSize) maxBufferSize = size
+                    }
+                }
+            }
+
+            if (trackIndexMap.isEmpty()) return false
+            muxer.start()
+
+            val buffer = ByteBuffer.allocate(maxBufferSize)
+            val bufferInfo = MediaCodec.BufferInfo()
+            while (true) {
+                bufferInfo.offset = 0
+                val sampleSize = extractor.readSampleData(buffer, 0)
+                if (sampleSize < 0) break
+                val trackIndex = extractor.sampleTrackIndex
+                val dstTrack = trackIndexMap[trackIndex]
+                if (dstTrack != null) {
+                    bufferInfo.size = sampleSize
+                    bufferInfo.presentationTimeUs = extractor.sampleTime.coerceAtLeast(0L)
+                    bufferInfo.flags = extractor.sampleFlags
+                    muxer.writeSampleData(dstTrack, buffer, bufferInfo)
+                }
+                extractor.advance()
+            }
+
+            muxer.stop()
+            true
+        } catch (_: Throwable) {
+            if (outputMp4.exists()) outputMp4.delete()
+            false
+        } finally {
+            runCatching { muxer?.release() }
+            runCatching { extractor?.release() }
+        }
     }
 
     private fun resolveBestMediaPlaylist(masterUrl: String): String {
@@ -334,6 +546,8 @@ class ChunkedDownloadEngine(private val context: Context) {
         timeEndText: String,
         durationSeconds: Long,
         instantTempCleanup: Boolean,
+        isPaused: () -> Boolean,
+        onPartSaved: suspend (SavedPartInfo) -> Unit,
         onProgress: suspend (DownloadProgressUpdate) -> Unit
     ): DownloadProgressUpdate {
         val safeName = Formatters.sanitizeFileName(title)
@@ -355,6 +569,7 @@ class ChunkedDownloadEngine(private val context: Context) {
         var totalReclaimed = 0L
         var lastUriString: String? = null
         val partsTotal = ranges.size.coerceAtLeast(1)
+        val buffer = ByteArray(ioBufferSize)
 
         for ((index, range) in ranges.withIndex()) {
             coroutineContext.ensureActive()
@@ -396,10 +611,19 @@ class ChunkedDownloadEngine(private val context: Context) {
                     val body = response.body ?: error("Empty response stream for part $partNumber.")
                     body.byteStream().use { input ->
                         FileOutputStream(tempFile).use { output ->
-                            val buffer = ByteArray(64 * 1024)
                             var lastReport = 0L
                             while (true) {
                                 coroutineContext.ensureActive()
+                                awaitWhilePaused(
+                                    isPaused = isPaused,
+                                    currentProgress = (index.toFloat() / partsTotal).coerceIn(0f, 0.99f),
+                                    partsCompleted = index,
+                                    partsTotal = partsTotal,
+                                    savedBytes = totalSaved + partWritten,
+                                    tempReclaimedBytes = totalReclaimed,
+                                    lastPartPath = lastUriString,
+                                    onProgress = onProgress
+                                )
                                 val read = input.read(buffer)
                                 if (read == -1) break
                                 output.write(buffer, 0, read)
@@ -429,13 +653,30 @@ class ChunkedDownloadEngine(private val context: Context) {
                     }
                 }
 
+                val displayName = "${safeName}${partLabel}.mp4"
                 val savedPath = savePartToMediaStore(
                     tempFile = tempFile,
-                    displayName = "${safeName}${partLabel}.mp4",
+                    displayName = displayName,
                     mimeType = "video/mp4"
                 )
+                val locationPath = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    "Movies/VodGrab/$displayName"
+                } else {
+                    File(context.getExternalFilesDir(Environment.DIRECTORY_MOVIES), "VodGrab/$displayName").absolutePath
+                }
                 lastUriString = savedPath
                 totalSaved += partWritten
+
+                onPartSaved(
+                    SavedPartInfo(
+                        fileName = displayName,
+                        locationPath = locationPath,
+                        contentUri = savedPath,
+                        sizeBytes = partWritten,
+                        formatLabel = "MP4",
+                        partNumber = partNumber
+                    )
+                )
 
                 if (instantTempCleanup && tempFile.exists()) {
                     onProgress(
@@ -554,7 +795,7 @@ class ChunkedDownloadEngine(private val context: Context) {
                 ?: return tempFile.absolutePath
             resolver.openOutputStream(uri)?.use { out ->
                 FileInputStream(tempFile).use { input ->
-                    input.copyTo(out, bufferSize = 64 * 1024)
+                    input.copyTo(out, bufferSize = ioBufferSize)
                 }
             }
             values.clear()

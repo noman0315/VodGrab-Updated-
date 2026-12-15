@@ -6,6 +6,7 @@ import androidx.lifecycle.viewModelScope
 import com.example.data.AdMobConfig
 import com.example.data.AppSettings
 import com.example.data.ClipItem
+import com.example.data.ConvertedVideo
 import com.example.data.CutMode
 import com.example.data.DownloadRecord
 import com.example.data.DownloadStatus
@@ -31,7 +32,7 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 
 enum class MainTab {
-    GRAB, CLIPS, QUEUE, ENGINE
+    GRAB, CLIPS, QUEUE, FILES, ENGINE
 }
 
 data class VodGrabUiState(
@@ -57,7 +58,9 @@ data class VodGrabUiState(
 
 class VodGrabViewModel(application: Application) : AndroidViewModel(application) {
     private val settingsRepo = SettingsRepository(application)
-    private val dao = VodGrabDatabase.getInstance(application).downloadDao()
+    private val db = VodGrabDatabase.getInstance(application)
+    private val dao = db.downloadDao()
+    private val convertedDao = db.convertedVideoDao()
     private val resolver = StreamResolver()
     private val downloadEngine = ChunkedDownloadEngine(application)
     private val ytDlpService = YtDlpUpdateService()
@@ -72,6 +75,12 @@ class VodGrabViewModel(application: Application) : AndroidViewModel(application)
     )
 
     val downloads: StateFlow<List<DownloadRecord>> = dao.observeAll().stateIn(
+        scope = viewModelScope,
+        started = SharingStarted.WhileSubscribed(5000),
+        initialValue = emptyList()
+    )
+
+    val convertedVideos: StateFlow<List<ConvertedVideo>> = convertedDao.observeAll().stateIn(
         scope = viewModelScope,
         started = SharingStarted.WhileSubscribed(5000),
         initialValue = emptyList()
@@ -93,6 +102,7 @@ class VodGrabViewModel(application: Application) : AndroidViewModel(application)
     val messages = _messages.asSharedFlow()
 
     private val activeJobs = mutableMapOf<Long, Job>()
+    private val pausedJobIds = mutableMapOf<Long, Boolean>()
     private var lastAutoProcessedUrl: String? = null
 
     init {
@@ -187,6 +197,22 @@ class VodGrabViewModel(application: Application) : AndroidViewModel(application)
             resolution = "Saved Part",
             thumbnailUrl = record.thumbnailUrl,
             streamUrl = record.lastPartPath ?: record.streamUrl,
+            isClip = false
+        )
+        _uiState.update { it.copy(activePreview = info, showPreviewDialog = true) }
+    }
+
+    fun previewConvertedVideo(video: ConvertedVideo) {
+        val info = MediaPreviewInfo(
+            sourceUrl = video.contentUri,
+            title = video.fileName,
+            channel = video.locationPath,
+            platform = video.platform,
+            durationSeconds = 0L,
+            estimatedSizeBytes = video.sizeBytes,
+            resolution = video.formatLabel,
+            thumbnailUrl = null,
+            streamUrl = video.contentUri,
             isClip = false
         )
         _uiState.update { it.copy(activePreview = info, showPreviewDialog = true) }
@@ -294,6 +320,7 @@ class VodGrabViewModel(application: Application) : AndroidViewModel(application)
 
             val job = launch {
                 var latest = savedRecord
+                pausedJobIds[id] = false
                 val result = downloadEngine.downloadWithSplitting(
                     downloadUrl = directStream,
                     title = info.title,
@@ -302,7 +329,22 @@ class VodGrabViewModel(application: Application) : AndroidViewModel(application)
                     timeStartText = currentSettings.timeStartText,
                     timeEndText = currentSettings.timeEndText,
                     durationSeconds = info.durationSeconds,
-                    instantTempCleanup = currentSettings.instantTempCleanup
+                    instantTempCleanup = currentSettings.instantTempCleanup,
+                    isPaused = { pausedJobIds[id] == true },
+                    onPartSaved = { savedPart ->
+                        convertedDao.insert(
+                            ConvertedVideo(
+                                fileName = savedPart.fileName,
+                                locationPath = savedPart.locationPath,
+                                contentUri = savedPart.contentUri,
+                                formatLabel = savedPart.formatLabel,
+                                sizeBytes = savedPart.sizeBytes,
+                                platformName = info.platform.name,
+                                sourceTitle = info.title,
+                                partNumber = savedPart.partNumber
+                            )
+                        )
+                    }
                 ) { update ->
                     latest = latest.copy(
                         statusName = update.status.name,
@@ -320,7 +362,7 @@ class VodGrabViewModel(application: Application) : AndroidViewModel(application)
                 result.onSuccess { done ->
                     refreshTempCacheSize()
                     emitMessage(
-                        "Saved ${done.partsCompleted} part(s) • Reclaimed ${Formatters.formatBytes(done.tempReclaimedBytes)} temp storage."
+                        "Converted ${done.partsCompleted} MP4 part(s) • Freed ${Formatters.formatBytes(done.tempReclaimedBytes)} temp storage."
                     )
                 }.onFailure { err ->
                     if (err is kotlinx.coroutines.CancellationException) {
@@ -344,12 +386,29 @@ class VodGrabViewModel(application: Application) : AndroidViewModel(application)
                     refreshTempCacheSize()
                 }
                 activeJobs.remove(id)
+                pausedJobIds.remove(id)
             }
             activeJobs[id] = job
         }
     }
 
+    fun togglePauseResume(record: DownloadRecord) {
+        val currentlyPaused = pausedJobIds[record.id] == true || record.status == DownloadStatus.PAUSED
+        val nextPaused = !currentlyPaused
+        pausedJobIds[record.id] = nextPaused
+        viewModelScope.launch {
+            dao.update(
+                record.copy(
+                    statusName = if (nextPaused) DownloadStatus.PAUSED.name else DownloadStatus.DOWNLOADING.name,
+                    updatedAt = System.currentTimeMillis()
+                )
+            )
+            emitMessage(if (nextPaused) "Download paused." else "Download resumed.")
+        }
+    }
+
     fun cancelDownload(record: DownloadRecord) {
+        pausedJobIds.remove(record.id)
         activeJobs[record.id]?.cancel()
         activeJobs.remove(record.id)
         viewModelScope.launch {
@@ -365,11 +424,29 @@ class VodGrabViewModel(application: Application) : AndroidViewModel(application)
     }
 
     fun deleteRecord(record: DownloadRecord) {
+        pausedJobIds.remove(record.id)
         activeJobs[record.id]?.cancel()
         activeJobs.remove(record.id)
         viewModelScope.launch {
             dao.deleteById(record.id)
         }
+    }
+
+    fun deleteConvertedVideo(video: ConvertedVideo) {
+        viewModelScope.launch {
+            convertedDao.deleteById(video.id)
+        }
+    }
+
+    fun clearAllConvertedVideos() {
+        viewModelScope.launch {
+            convertedDao.clearAll()
+            emitMessage("Cleared converted files list.")
+        }
+    }
+
+    fun notifyPathCopied(path: String) {
+        emitMessage("Copied path: $path")
     }
 
     fun clearFinishedRecords() {
