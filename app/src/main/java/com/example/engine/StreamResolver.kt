@@ -241,8 +241,56 @@ class StreamResolver {
             val displayName = user?.optString("displayName", channelLogin) ?: channelLogin
             val stream = user?.optJSONObject("stream")
 
-            // 3a. If live right now, return live HLS stream
+            // 3a. If live right now, prefer the active ARCHIVE VOD (starts from 00:00:00!)
+            // and fall back to live-edge HLS only if VOD archiving is disabled.
             if (stream != null) {
+                val latestVod = user.optJSONObject("videos")
+                    ?.optJSONArray("edges")
+                    ?.optJSONObject(0)
+                    ?.optJSONObject("node")
+                val latestVodId = latestVod?.optString("id")?.takeIf { it.isNotBlank() }
+                if (latestVodId != null) {
+                    val vodTokenQuery = JSONObject().apply {
+                        put("query", """
+                            query {
+                              videoPlaybackAccessToken(
+                                id: "$latestVodId",
+                                params: { platform: "web", playerBackend: "mediaplayer", playerType: "site" }
+                              ) {
+                                value
+                                signature
+                              }
+                            }
+                        """.trimIndent())
+                    }
+                    val vodTokenBody = postTwitchGql(vodTokenQuery)
+                    val vodToken = vodTokenBody.optJSONObject("data")?.optJSONObject("videoPlaybackAccessToken")
+                    val vTokenVal = vodToken?.optString("value").orEmpty()
+                    val vSig = vodToken?.optString("signature").orEmpty()
+                    val liveFromStartUrl = if (vTokenVal.isNotBlank() && vSig.isNotBlank()) {
+                        val encodedToken = URLEncoder.encode(vTokenVal, "UTF-8")
+                        "https://usher.ttvnw.net/vod/$latestVodId.m3u8?allow_source=true&allow_audio_only=true&fast_bread=true&p=${(100000..999999).random()}&player=twitchweb&sig=$vSig&token=$encodedToken"
+                    } else null
+                    if (liveFromStartUrl != null) {
+                        val duration = latestVod.optLong("lengthSeconds", 0L)
+                        return MediaPreviewInfo(
+                            sourceUrl = "https://www.twitch.tv/videos/$latestVodId",
+                            title = stream.optString("title", latestVod.optString("title", "$displayName Live Stream")),
+                            channel = displayName,
+                            platform = PlatformType.TWITCH,
+                            durationSeconds = duration,
+                            estimatedSizeBytes = duration * 850_000L,
+                            resolution = "Live From Start",
+                            thumbnailUrl = stream.optString("previewImageURL")
+                                .takeIf { it.isNotBlank() }
+                                ?: latestVod.optString("previewThumbnailURL").takeIf { it.isNotBlank() },
+                            streamUrl = liveFromStartUrl,
+                            isClip = false
+                        )
+                    }
+                }
+
+                // Fallback: streamer has VOD archiving disabled -> download live-edge HLS
                 val accessToken = data.optJSONObject("streamPlaybackAccessToken")
                 val tokenValue = accessToken?.optString("value").orEmpty()
                 val sig = accessToken?.optString("signature").orEmpty()

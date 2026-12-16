@@ -53,6 +53,12 @@ data class SavedPartInfo(
 
 private data class HlsSegment(val url: String, val durationSeconds: Double)
 
+private data class HlsPlaylistState(
+    val segments: List<HlsSegment>,
+    val hasEndList: Boolean,
+    val targetDurationSec: Double
+)
+
 class ChunkedDownloadEngine(private val context: Context) {
     private val client = OkHttpClient.Builder()
         .connectionPool(ConnectionPool(8, 2, TimeUnit.MINUTES))
@@ -177,28 +183,42 @@ class ChunkedDownloadEngine(private val context: Context) {
     ): DownloadProgressUpdate {
         val safeName = Formatters.sanitizeFileName(title)
         val mediaPlaylistUrl = resolveBestMediaPlaylist(playlistUrl)
-        val allSegments = fetchHlsSegments(mediaPlaylistUrl)
-        require(allSegments.isNotEmpty()) { "No playable HLS video segments found in stream." }
+        val initialPlaylist = fetchHlsPlaylistState(mediaPlaylistUrl)
+        require(initialPlaylist.segments.isNotEmpty()) { "No playable HLS video segments found in stream." }
 
-        val selectedSegments = if (cutMode == CutMode.TIME) {
+        val isLiveStream = !initialPlaylist.hasEndList
+        val maxPartBytes = maxPartSizeMb.coerceAtLeast(1) * 1024L * 1024L
+        val splitSeconds = segmentDurationSeconds.coerceAtLeast(0).toDouble()
+
+        val initialTargetSegments = if (!isLiveStream && cutMode == CutMode.TIME) {
             val startSec = (Formatters.parseTimeToSeconds(timeStartText) ?: 0L).toDouble()
             val endSec = (Formatters.parseTimeToSeconds(timeEndText) ?: Double.MAX_VALUE.toLong()).toDouble()
             var elapsed = 0.0
             val filtered = mutableListOf<HlsSegment>()
-            for (seg in allSegments) {
+            for (seg in initialPlaylist.segments) {
                 val segEnd = elapsed + seg.durationSeconds
                 if (segEnd >= startSec && elapsed <= endSec) {
                     filtered.add(seg)
                 }
                 elapsed = segEnd
             }
-            filtered.ifEmpty { allSegments }
+            filtered.ifEmpty { initialPlaylist.segments }
         } else {
-            allSegments
+            initialPlaylist.segments
         }
 
-        val maxPartBytes = maxPartSizeMb.coerceAtLeast(1) * 1024L * 1024L
-        val splitSeconds = segmentDurationSeconds.coerceAtLeast(0).toDouble()
+        // Instant estimate so live & VOD UI never freezes on "Calculating..."
+        val defaultBitrateBytesPerSec = 800_000L
+        var estimatedPartBytes: Long = when (cutMode) {
+            CutMode.SIZE -> maxPartBytes
+            CutMode.TIME -> if (splitSeconds > 0.0) (splitSeconds * defaultBitrateBytesPerSec).toLong() else 50L * 1024L * 1024L
+            CutMode.NONE -> if (!isLiveStream) {
+                (initialTargetSegments.sumOf { it.durationSeconds } * defaultBitrateBytesPerSec).toLong()
+            } else {
+                100L * 1024L * 1024L
+            }
+        }
+
         var totalSaved = 0L
         var totalReclaimed = 0L
         var lastUriString: String? = null
@@ -207,23 +227,85 @@ class ChunkedDownloadEngine(private val context: Context) {
         var currentOut = FileOutputStream(currentTempTs)
         var currentPartBytes = 0L
         var currentPartDuration = 0.0
-        var estimatedTotalParts = if (cutMode == CutMode.TIME && splitSeconds > 0.0) {
-            val totalDur = selectedSegments.sumOf { it.durationSeconds }
+        var estimatedTotalParts = if (!isLiveStream && cutMode == CutMode.TIME && splitSeconds > 0.0) {
+            val totalDur = initialTargetSegments.sumOf { it.durationSeconds }
             kotlin.math.ceil(totalDur / splitSeconds).toInt().coerceAtLeast(1)
         } else 1
+
         val buffer = ByteArray(ioBufferSize)
         val startedAtMs = System.currentTimeMillis()
         var lastReportMs = 0L
+        val seenSegmentUrls = HashSet<String>(initialTargetSegments.size * 2)
+        val pendingSegments = ArrayDeque<HlsSegment>(initialTargetSegments)
+        var streamEnded = initialPlaylist.hasEndList
+        var emptyPollRetries = 0
+        var downloadedSegmentCount = 0
 
         try {
-            val totalSegments = selectedSegments.size
-            for ((index, segment) in selectedSegments.withIndex()) {
+            while (true) {
                 coroutineContext.ensureActive()
-                val progressFraction = (index + 1).toFloat() / totalSegments
+
+                if (pendingSegments.isEmpty()) {
+                    if (streamEnded) break
+                    // Live stream still active: poll playlist quickly for newly published segments
+                    awaitWhilePaused(
+                        isPaused = isPaused,
+                        currentProgress = if (estimatedPartBytes > 0L) (currentPartBytes.toFloat() / estimatedPartBytes).coerceIn(0.05f, 0.95f) else 0.5f,
+                        partsCompleted = partNumber - 1,
+                        partsTotal = estimatedTotalParts.coerceAtLeast(partNumber),
+                        savedBytes = totalSaved + currentPartBytes,
+                        tempReclaimedBytes = totalReclaimed,
+                        lastPartPath = lastUriString,
+                        onProgress = onProgress
+                    )
+                    delay(1_150L)
+                    val refreshed = runCatching { fetchHlsPlaylistState(mediaPlaylistUrl) }.getOrNull()
+                    if (refreshed != null) {
+                        streamEnded = refreshed.hasEndList
+                        var added = 0
+                        for (seg in refreshed.segments) {
+                            if (seenSegmentUrls.add(seg.url)) {
+                                pendingSegments.addLast(seg)
+                                added++
+                            }
+                        }
+                        if (added > 0) {
+                            emptyPollRetries = 0
+                        } else {
+                            emptyPollRetries++
+                            if (emptyPollRetries > 90) { // ~100s with no new segments -> assume stream ended
+                                streamEnded = true
+                            }
+                        }
+                    } else {
+                        emptyPollRetries++
+                        if (emptyPollRetries > 12) {
+                            streamEnded = true
+                        }
+                    }
+                    continue
+                }
+
+                val segment = pendingSegments.removeFirst()
+                seenSegmentUrls.add(segment.url)
+
+                val knownTotal = if (!isLiveStream) {
+                    (downloadedSegmentCount + pendingSegments.size + 1).coerceAtLeast(1)
+                } else 0
+
+                val partFraction = if (isLiveStream) {
+                    when (cutMode) {
+                        CutMode.SIZE -> (currentPartBytes.toFloat() / maxPartBytes).coerceIn(0f, 0.98f)
+                        CutMode.TIME -> if (splitSeconds > 0.0) (currentPartDuration.toFloat() / splitSeconds.toFloat()).coerceIn(0f, 0.98f) else 0.5f
+                        CutMode.NONE -> 0.5f
+                    }
+                } else {
+                    ((downloadedSegmentCount + 1).toFloat() / knownTotal).coerceIn(0f, 0.98f)
+                }
 
                 awaitWhilePaused(
                     isPaused = isPaused,
-                    currentProgress = progressFraction.coerceIn(0f, 0.98f),
+                    currentProgress = partFraction,
                     partsCompleted = partNumber - 1,
                     partsTotal = estimatedTotalParts.coerceAtLeast(partNumber),
                     savedBytes = totalSaved + currentPartBytes,
@@ -246,7 +328,7 @@ class ChunkedDownloadEngine(private val context: Context) {
                         coroutineContext.ensureActive()
                         awaitWhilePaused(
                             isPaused = isPaused,
-                            currentProgress = progressFraction.coerceIn(0f, 0.98f),
+                            currentProgress = partFraction,
                             partsCompleted = partNumber - 1,
                             partsTotal = estimatedTotalParts.coerceAtLeast(partNumber),
                             savedBytes = totalSaved + currentPartBytes,
@@ -265,16 +347,28 @@ class ChunkedDownloadEngine(private val context: Context) {
                             val downloadedSoFar = totalSaved + currentPartBytes
                             val elapsedSec = ((now - startedAtMs) / 1000.0).coerceAtLeast(0.25)
                             val speedBps = (downloadedSoFar / elapsedSec).toLong()
-                            val completedSegs = (index + 0.5).coerceAtLeast(0.5)
-                            val estTotal = ((downloadedSoFar / completedSegs) * totalSegments).toLong()
-                                .coerceAtLeast(downloadedSoFar)
+                            val estTotal = if (!isLiveStream && knownTotal > 0) {
+                                val avgSeg = downloadedSoFar.toDouble() / (downloadedSegmentCount + 0.5).coerceAtLeast(0.5)
+                                (avgSeg * knownTotal).toLong().coerceAtLeast(downloadedSoFar)
+                            } else {
+                                (totalSaved + estimatedPartBytes).coerceAtLeast(downloadedSoFar)
+                            }
                             val eta = if (speedBps > 0L && estTotal > downloadedSoFar) {
                                 (estTotal - downloadedSoFar) / speedBps
                             } else -1L
+                            val liveProgress = if (isLiveStream) {
+                                when (cutMode) {
+                                    CutMode.SIZE -> (currentPartBytes.toFloat() / maxPartBytes).coerceIn(0f, 0.98f)
+                                    CutMode.TIME -> if (splitSeconds > 0.0) (currentPartDuration.toFloat() / splitSeconds.toFloat()).coerceIn(0f, 0.98f) else 0.5f
+                                    CutMode.NONE -> 0.5f
+                                }
+                            } else {
+                                partFraction
+                            }
                             onProgress(
                                 DownloadProgressUpdate(
                                     status = DownloadStatus.DOWNLOADING,
-                                    progress = progressFraction.coerceIn(0f, 0.98f),
+                                    progress = liveProgress,
                                     partsCompleted = partNumber - 1,
                                     partsTotal = estimatedTotalParts.coerceAtLeast(partNumber),
                                     savedBytes = downloadedSoFar,
@@ -288,33 +382,19 @@ class ChunkedDownloadEngine(private val context: Context) {
                         }
                     }
                 }
+
+                downloadedSegmentCount++
                 currentPartDuration += segment.durationSeconds
 
-                val downloadedSoFar = totalSaved + currentPartBytes
-                val elapsedSec = ((System.currentTimeMillis() - startedAtMs) / 1000.0).coerceAtLeast(0.25)
-                val speedBps = (downloadedSoFar / elapsedSec).toLong()
-                val estTotal = ((downloadedSoFar.toDouble() / (index + 1)) * totalSegments).toLong()
-                    .coerceAtLeast(downloadedSoFar)
-                val eta = if (speedBps > 0L && estTotal > downloadedSoFar) {
-                    (estTotal - downloadedSoFar) / speedBps
-                } else -1L
-                onProgress(
-                    DownloadProgressUpdate(
-                        status = DownloadStatus.DOWNLOADING,
-                        progress = progressFraction.coerceIn(0f, 0.98f),
-                        partsCompleted = partNumber - 1,
-                        partsTotal = estimatedTotalParts.coerceAtLeast(partNumber),
-                        savedBytes = downloadedSoFar,
-                        tempReclaimedBytes = totalReclaimed,
-                        lastPartPath = lastUriString,
-                        estimatedTotalBytes = estTotal,
-                        speedBytesPerSec = speedBps,
-                        etaSeconds = eta
-                    )
-                )
+                // Smoothly refine bitrate estimate for live TIME cuts using actual downloaded bytes
+                if (currentPartDuration > 1.0 && currentPartBytes > 0L && cutMode == CutMode.TIME && splitSeconds > 0.0) {
+                    val measuredBps = currentPartBytes / currentPartDuration
+                    estimatedPartBytes = (measuredBps * splitSeconds).toLong().coerceAtLeast(currentPartBytes)
+                }
 
-                val shouldSplitBySize = cutMode == CutMode.SIZE && currentPartBytes >= maxPartBytes && index < totalSegments - 1
-                val shouldSplitByTime = cutMode == CutMode.TIME && splitSeconds > 0.0 && currentPartDuration >= splitSeconds && index < totalSegments - 1
+                val hasMoreComing = pendingSegments.isNotEmpty() || !streamEnded
+                val shouldSplitBySize = cutMode == CutMode.SIZE && currentPartBytes >= maxPartBytes && hasMoreComing
+                val shouldSplitByTime = cutMode == CutMode.TIME && splitSeconds > 0.0 && currentPartDuration >= splitSeconds && hasMoreComing
                 if (shouldSplitBySize || shouldSplitByTime) {
                     currentOut.flush()
                     currentOut.close()
@@ -323,7 +403,7 @@ class ChunkedDownloadEngine(private val context: Context) {
                         tempTs = currentTempTs,
                         safeName = safeName,
                         partNumber = partNumber,
-                        progressFraction = progressFraction.coerceIn(0f, 0.98f),
+                        progressFraction = 0.99f,
                         totalSavedSoFar = totalSaved,
                         totalReclaimedSoFar = totalReclaimed,
                         estimatedParts = estimatedTotalParts.coerceAtLeast(partNumber + 1),
@@ -344,7 +424,7 @@ class ChunkedDownloadEngine(private val context: Context) {
                 }
             }
 
-            // Flush, convert to MP4, save, and clean temp for the final part
+            // Stream finished (#EXT-X-ENDLIST) or VOD done: convert and save final part at full speed
             currentOut.flush()
             currentOut.close()
             if (currentPartBytes > 0L && currentTempTs.exists()) {
@@ -381,7 +461,10 @@ class ChunkedDownloadEngine(private val context: Context) {
             partsTotal = partNumber,
             savedBytes = totalSaved,
             tempReclaimedBytes = totalReclaimed,
-            lastPartPath = lastUriString
+            lastPartPath = lastUriString,
+            estimatedTotalBytes = totalSaved,
+            speedBytesPerSec = 0L,
+            etaSeconds = 0L
         )
         onProgress(finalState)
         return finalState
@@ -558,34 +641,48 @@ class ChunkedDownloadEngine(private val context: Context) {
         return bestUrl ?: masterUrl
     }
 
-    private fun fetchHlsSegments(mediaPlaylistUrl: String): List<HlsSegment> {
+    private fun fetchHlsPlaylistState(mediaPlaylistUrl: String): HlsPlaylistState {
         val req = Request.Builder()
             .url(mediaPlaylistUrl)
             .header("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36")
+            .header("Cache-Control", "no-cache")
             .build()
         val body = client.newCall(req).execute().use { resp ->
             if (!resp.isSuccessful) error("Could not fetch media segments (HTTP ${resp.code}).")
             resp.body?.string().orEmpty()
         }
         val segments = mutableListOf<HlsSegment>()
-        var lastDuration = 5.0
+        var lastDuration = 4.0
+        var targetDuration = 4.0
+        var hasEndList = false
         for (rawLine in body.lineSequence()) {
             val line = rawLine.trim()
-            if (line.startsWith("#EXTINF:")) {
-                lastDuration = line.removePrefix("#EXTINF:")
-                    .substringBefore(",")
-                    .trim()
-                    .toDoubleOrNull() ?: 5.0
-            } else if (line.isNotBlank() && !line.startsWith("#")) {
-                segments.add(
-                    HlsSegment(
-                        url = resolveRelativeUrl(mediaPlaylistUrl, line),
-                        durationSeconds = lastDuration
+            when {
+                line.startsWith("#EXT-X-ENDLIST") -> hasEndList = true
+                line.startsWith("#EXT-X-TARGETDURATION:") -> {
+                    targetDuration = line.removePrefix("#EXT-X-TARGETDURATION:").trim().toDoubleOrNull() ?: 4.0
+                }
+                line.startsWith("#EXTINF:") -> {
+                    lastDuration = line.removePrefix("#EXTINF:")
+                        .substringBefore(",")
+                        .trim()
+                        .toDoubleOrNull() ?: targetDuration
+                }
+                line.isNotBlank() && !line.startsWith("#") -> {
+                    segments.add(
+                        HlsSegment(
+                            url = resolveRelativeUrl(mediaPlaylistUrl, line),
+                            durationSeconds = lastDuration
+                        )
                     )
-                )
+                }
             }
         }
-        return segments
+        return HlsPlaylistState(
+            segments = segments,
+            hasEndList = hasEndList,
+            targetDurationSec = targetDuration
+        )
     }
 
     private fun resolveRelativeUrl(baseUrl: String, candidate: String): String {
