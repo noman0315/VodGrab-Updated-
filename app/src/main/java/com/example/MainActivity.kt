@@ -102,7 +102,6 @@ class MainActivity : ComponentActivity() {
 
                 LaunchedEffect(Unit) {
                     viewModel.messages.collect { msg ->
-                        snackbarHostState.showSnackbar(msg)
                         val shouldShowInterstitial =
                             msg.contains("Converted ", ignoreCase = true) ||
                                 msg.contains("Reloaded & converted", ignoreCase = true) ||
@@ -111,6 +110,7 @@ class MainActivity : ComponentActivity() {
                         if (lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED) && shouldShowInterstitial) {
                             UnityAdsManager.showInterstitialIfReady(this@MainActivity)
                         }
+                        snackbarHostState.showSnackbar(msg)
                     }
                 }
 

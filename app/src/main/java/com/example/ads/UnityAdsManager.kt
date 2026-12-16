@@ -93,39 +93,60 @@ object UnityAdsManager {
     }
 
     fun showInterstitialIfReady(activity: Activity) {
-        if (!isActive || !isInterstitialLoaded) return
+        if (!isActive) return
+        if (activity.isFinishing || activity.isDestroyed) return
+        if (!isInitialized) {
+            Log.d(TAG, "Unity Ads not initialized yet; initializing now.")
+            initialize(activity)
+            return
+        }
+        if (!isInterstitialLoaded) {
+            Log.d(TAG, "Interstitial not loaded yet; requesting reload.")
+            loadInterstitial()
+            return
+        }
         val now = System.currentTimeMillis()
-        if (now - lastInterstitialShownAt < AdsConfig.INTERSTITIAL_COOLDOWN_MS) return
+        if (lastInterstitialShownAt > 0L && now - lastInterstitialShownAt < AdsConfig.INTERSTITIAL_COOLDOWN_MS) {
+            Log.d(TAG, "Interstitial skipped due to cooldown.")
+            return
+        }
 
         isInterstitialLoaded = false
         lastInterstitialShownAt = now
 
-        runCatching {
-            UnityAds.show(
-                activity,
-                AdsConfig.UNITY_INTERSTITIAL_PLACEMENT,
-                object : IUnityAdsShowListener {
-                    override fun onUnityAdsShowFailure(
-                        placementId: String?,
-                        error: UnityAds.UnityAdsShowError?,
-                        message: String?
-                    ) {
-                        Log.w(TAG, "Interstitial show failed: $error — $message")
-                        loadInterstitial()
-                    }
+        activity.runOnUiThread {
+            if (activity.isFinishing || activity.isDestroyed) return@runOnUiThread
+            runCatching {
+                UnityAds.show(
+                    activity,
+                    AdsConfig.UNITY_INTERSTITIAL_PLACEMENT,
+                    object : IUnityAdsShowListener {
+                        override fun onUnityAdsShowFailure(
+                            placementId: String?,
+                            error: UnityAds.UnityAdsShowError?,
+                            message: String?
+                        ) {
+                            Log.w(TAG, "Interstitial show failed: $error — $message")
+                            loadInterstitial()
+                        }
 
-                    override fun onUnityAdsShowStart(placementId: String?) {}
-                    override fun onUnityAdsShowClick(placementId: String?) {}
-                    override fun onUnityAdsShowComplete(
-                        placementId: String?,
-                        state: UnityAds.UnityAdsShowCompletionState?
-                    ) {
-                        loadInterstitial()
+                        override fun onUnityAdsShowStart(placementId: String?) {
+                            Log.d(TAG, "Interstitial started: $placementId")
+                        }
+
+                        override fun onUnityAdsShowClick(placementId: String?) {}
+                        override fun onUnityAdsShowComplete(
+                            placementId: String?,
+                            state: UnityAds.UnityAdsShowCompletionState?
+                        ) {
+                            loadInterstitial()
+                        }
                     }
-                }
-            )
-        }.onFailure {
-            loadInterstitial()
+                )
+            }.onFailure {
+                Log.w(TAG, "UnityAds.show exception: ${it.message}")
+                loadInterstitial()
+            }
         }
     }
 }
