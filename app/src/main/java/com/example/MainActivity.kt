@@ -1,12 +1,19 @@
 package com.example
 
+import android.Manifest
 import android.content.Intent
+import android.content.pm.PackageManager
+import android.os.Build
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
+import androidx.core.content.ContextCompat
+import androidx.lifecycle.Lifecycle
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
@@ -77,11 +84,28 @@ class MainActivity : ComponentActivity() {
                 val totalParts by viewModel.totalPartsSaved.collectAsStateWithLifecycle()
                 val snackbarHostState = remember { SnackbarHostState() }
 
+                val notificationPermissionLauncher = rememberLauncherForActivityResult(
+                    contract = ActivityResultContracts.RequestPermission()
+                ) { _ -> }
+
+                LaunchedEffect(settings.disclaimerAccepted) {
+                    if (settings.disclaimerAccepted && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                        val granted = ContextCompat.checkSelfPermission(
+                            this@MainActivity,
+                            Manifest.permission.POST_NOTIFICATIONS
+                        ) == PackageManager.PERMISSION_GRANTED
+                        if (!granted) {
+                            notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                        }
+                    }
+                }
+
                 LaunchedEffect(Unit) {
                     viewModel.messages.collect { msg ->
                         snackbarHostState.showSnackbar(msg)
-                        if (msg.contains("Converted ", ignoreCase = true) ||
-                            msg.contains("Reloaded & converted", ignoreCase = true)
+                        if (lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED) &&
+                            (msg.contains("Converted ", ignoreCase = true) ||
+                                msg.contains("Reloaded & converted", ignoreCase = true))
                         ) {
                             UnityAdsManager.showInterstitialIfReady(this@MainActivity)
                         }

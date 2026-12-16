@@ -88,4 +88,11 @@
     <string name="preview_close">Close preview</string>
     <string name="preview_play">Play</string>
     <string name="preview_pause">Pause</string>
+
+    <!-- Background Foreground Service -->
+    <string name="notif_channel_downloads">Background Downloads</string>
+    <string name="notif_channel_downloads_desc">Shows live progress so ClipForge downloads keep running smoothly in the background.</string>
+    <string name="notif_action_stop">Stop</string>
+    <string name="notif_default_title">ClipForge downloading…</string>
+    <string name="notif_default_text">Keeping your download active in the background.</string>
 </resources>

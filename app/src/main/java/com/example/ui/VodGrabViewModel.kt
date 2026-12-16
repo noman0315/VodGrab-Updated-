@@ -19,6 +19,7 @@ import com.example.data.YtDlpReleaseInfo
 import com.example.engine.ChunkedDownloadEngine
 import com.example.engine.StreamResolver
 import com.example.engine.YtDlpUpdateService
+import com.example.service.DownloadForegroundService
 import com.example.util.Formatters
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableSharedFlow
@@ -105,9 +106,18 @@ class VodGrabViewModel(application: Application) : AndroidViewModel(application)
     private val activeJobs = mutableMapOf<Long, Job>()
     private val pausedJobIds = mutableMapOf<Long, Boolean>()
     private var lastAutoProcessedUrl: String? = null
+    private var lastNotifUpdateMs: Long = 0L
 
     init {
         refreshTempCacheSize()
+        DownloadForegroundService.stopAllCallback = {
+            cancelAllActiveDownloads()
+        }
+        viewModelScope.launch {
+            downloads.collect { list ->
+                syncForegroundService(list)
+            }
+        }
     }
 
     fun selectTab(tab: MainTab) {
@@ -695,7 +705,120 @@ class VodGrabViewModel(application: Application) : AndroidViewModel(application)
         emitMessage("Optimized yt-dlp command copied to clipboard.")
     }
 
+    fun cancelAllActiveDownloads() {
+        val ids = activeJobs.keys.toList()
+        ids.forEach { id ->
+            pausedJobIds.remove(id)
+            activeJobs[id]?.cancel()
+            activeJobs.remove(id)
+        }
+        DownloadForegroundService.stop(getApplication())
+        viewModelScope.launch {
+            downloads.value
+                .filter { it.status in ACTIVE_STATUSES }
+                .forEach { rec ->
+                    dao.update(
+                        rec.copy(
+                            statusName = DownloadStatus.CANCELLED.name,
+                            errorMessage = "Stopped from notification.",
+                            updatedAt = System.currentTimeMillis()
+                        )
+                    )
+                }
+            downloadEngine.purgeTempCache()
+            refreshTempCacheSize()
+            emitMessage("Background downloads stopped.")
+        }
+    }
+
+    private fun syncForegroundService(list: List<DownloadRecord>) {
+        val active = list.filter { it.status in ACTIVE_STATUSES }
+        if (active.isEmpty()) {
+            DownloadForegroundService.stop(getApplication())
+            return
+        }
+
+        val now = System.currentTimeMillis()
+        val hasStatusChange = active.any {
+            it.status == DownloadStatus.RESOLVING ||
+                it.status == DownloadStatus.PAUSED ||
+                it.status == DownloadStatus.CONVERTING_MP4 ||
+                it.status == DownloadStatus.CLEANING_TEMP
+        }
+        if (DownloadForegroundService.isRunning && !hasStatusChange && (now - lastNotifUpdateMs) < 850L) {
+            return
+        }
+        lastNotifUpdateMs = now
+
+        val primary = active.first()
+        val title = if (active.size == 1) {
+            primary.title.ifBlank { "ClipForge downloading…" }
+        } else {
+            "Downloading ${active.size} streams"
+        }
+
+        val indeterminate = primary.status in setOf(
+            DownloadStatus.QUEUED,
+            DownloadStatus.RESOLVING,
+            DownloadStatus.CONVERTING_MP4,
+            DownloadStatus.CLEANING_TEMP
+        ) || (primary.progress <= 0f && primary.estimatedTotalBytes <= 0L)
+
+        val percent = (primary.progress * 100f).toInt().coerceIn(0, 100)
+        val statusText = when (primary.status) {
+            DownloadStatus.RESOLVING -> "Connecting to stream…"
+            DownloadStatus.PAUSED -> "Paused • Open ClipForge to resume"
+            DownloadStatus.CONVERTING_MP4 -> "Converting part ${primary.partsCompleted + 1} to MP4…"
+            DownloadStatus.CLEANING_TEMP -> "Cleaning temporary files…"
+            DownloadStatus.SPLITTING -> "Splitting part ${primary.partsCompleted + 1}…"
+            else -> buildString {
+                append(Formatters.formatBytes(primary.savedBytes))
+                if (primary.estimatedTotalBytes > 0L) {
+                    append(" / ~")
+                    append(Formatters.formatBytes(primary.estimatedTotalBytes))
+                }
+                if (primary.speedBytesPerSec > 0L) {
+                    append(" • ")
+                    append(Formatters.formatBytes(primary.speedBytesPerSec))
+                    append("/s")
+                }
+                if (primary.etaSeconds > 0L) {
+                    append(" • ETA ")
+                    append(Formatters.formatDuration(primary.etaSeconds))
+                }
+            }.ifBlank { "Downloading in background…" }
+        }
+
+        DownloadForegroundService.startOrUpdate(
+            context = getApplication(),
+            title = title,
+            text = statusText,
+            progressPercent = percent,
+            indeterminate = indeterminate
+        )
+    }
+
+    override fun onCleared() {
+        DownloadForegroundService.stopAllCallback = null
+        if (activeJobs.isEmpty()) {
+            DownloadForegroundService.stop(getApplication())
+        }
+        super.onCleared()
+    }
+
     private fun emitMessage(text: String) {
         _messages.tryEmit(text)
+    }
+
+    companion object {
+        private val ACTIVE_STATUSES = setOf(
+            DownloadStatus.QUEUED,
+            DownloadStatus.RESOLVING,
+            DownloadStatus.DOWNLOADING,
+            DownloadStatus.PAUSED,
+            DownloadStatus.SPLITTING,
+            DownloadStatus.CONVERTING_MP4,
+            DownloadStatus.CLEANING_TEMP
+        )
     }
 }
