@@ -201,6 +201,7 @@ class MainActivity : ComponentActivity() {
                             onClearFinished = viewModel::clearFinishedRecords,
                             onPreviewRecord = viewModel::previewSavedRecord,
                             onPauseResumeRecord = viewModel::togglePauseResume,
+                            onRetryRecord = viewModel::retryDownload,
                             onCancelRecord = viewModel::cancelDownload,
                             onDeleteRecord = viewModel::deleteRecord,
                             modifier = Modifier.padding(innerPadding)

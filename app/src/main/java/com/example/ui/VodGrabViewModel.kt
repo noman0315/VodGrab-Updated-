@@ -278,7 +278,10 @@ class VodGrabViewModel(application: Application) : AndroidViewModel(application)
         val cutSummary = when (currentSettings.defaultCutMode) {
             CutMode.NONE -> "Full video"
             CutMode.SIZE -> "Split every ${currentSettings.maxPartSizeMb} MB"
-            CutMode.TIME -> "${currentSettings.timeStartText} → ${currentSettings.timeEndText}"
+            CutMode.TIME -> {
+                val mins = (currentSettings.segmentDurationSeconds / 60).coerceAtLeast(1)
+                "${currentSettings.timeStartText} → ${currentSettings.timeEndText} • Split ${mins}m"
+            }
         }
 
         val initialRecord = DownloadRecord(
@@ -328,6 +331,7 @@ class VodGrabViewModel(application: Application) : AndroidViewModel(application)
                     maxPartSizeMb = currentSettings.maxPartSizeMb,
                     timeStartText = currentSettings.timeStartText,
                     timeEndText = currentSettings.timeEndText,
+                    segmentDurationSeconds = currentSettings.segmentDurationSeconds,
                     durationSeconds = info.durationSeconds,
                     instantTempCleanup = currentSettings.instantTempCleanup,
                     isPaused = { pausedJobIds[id] == true },
@@ -389,6 +393,115 @@ class VodGrabViewModel(application: Application) : AndroidViewModel(application)
                 pausedJobIds.remove(id)
             }
             activeJobs[id] = job
+        }
+    }
+
+    fun retryDownload(record: DownloadRecord) {
+        pausedJobIds.remove(record.id)
+        activeJobs[record.id]?.cancel()
+        activeJobs.remove(record.id)
+        viewModelScope.launch {
+            dao.update(
+                record.copy(
+                    statusName = DownloadStatus.RESOLVING.name,
+                    progress = 0f,
+                    errorMessage = null,
+                    updatedAt = System.currentTimeMillis()
+                )
+            )
+            emitMessage("Reloading download — reconnecting to stream...")
+            val resolved = resolver.resolvePreview(record.sourceUrl).getOrElse {
+                MediaPreviewInfo(
+                    sourceUrl = record.sourceUrl,
+                    title = record.title,
+                    channel = record.channel,
+                    platform = record.platform,
+                    durationSeconds = record.durationSeconds,
+                    estimatedSizeBytes = 0L,
+                    resolution = "Auto",
+                    thumbnailUrl = record.thumbnailUrl,
+                    streamUrl = record.streamUrl
+                )
+            }
+            val directStream = resolved.streamUrl
+            if (directStream.isNullOrBlank()) {
+                dao.update(
+                    record.copy(
+                        statusName = DownloadStatus.FAILED.name,
+                        errorMessage = "Connection failed or stream unavailable. Tap Reload to try again.",
+                        updatedAt = System.currentTimeMillis()
+                    )
+                )
+                return@launch
+            }
+            val currentSettings = settings.value
+            val updatedRecord = record.copy(
+                streamUrl = directStream,
+                statusName = DownloadStatus.DOWNLOADING.name,
+                progress = 0f,
+                errorMessage = null,
+                updatedAt = System.currentTimeMillis()
+            )
+            dao.update(updatedRecord)
+            val job = launch {
+                var latest = updatedRecord
+                pausedJobIds[record.id] = false
+                val result = downloadEngine.downloadWithSplitting(
+                    downloadUrl = directStream,
+                    title = resolved.title.ifBlank { record.title },
+                    cutMode = currentSettings.defaultCutMode,
+                    maxPartSizeMb = currentSettings.maxPartSizeMb,
+                    timeStartText = currentSettings.timeStartText,
+                    timeEndText = currentSettings.timeEndText,
+                    segmentDurationSeconds = currentSettings.segmentDurationSeconds,
+                    durationSeconds = resolved.durationSeconds.takeIf { it > 0 } ?: record.durationSeconds,
+                    instantTempCleanup = currentSettings.instantTempCleanup,
+                    isPaused = { pausedJobIds[record.id] == true },
+                    onPartSaved = { savedPart ->
+                        convertedDao.insert(
+                            ConvertedVideo(
+                                fileName = savedPart.fileName,
+                                locationPath = savedPart.locationPath,
+                                contentUri = savedPart.contentUri,
+                                formatLabel = savedPart.formatLabel,
+                                sizeBytes = savedPart.sizeBytes,
+                                platformName = record.platform.name,
+                                sourceTitle = resolved.title.ifBlank { record.title },
+                                partNumber = savedPart.partNumber
+                            )
+                        )
+                    }
+                ) { update ->
+                    latest = latest.copy(
+                        statusName = update.status.name,
+                        progress = update.progress,
+                        partsCompleted = update.partsCompleted,
+                        partsTotal = update.partsTotal,
+                        savedBytes = update.savedBytes,
+                        tempReclaimedBytes = update.tempReclaimedBytes,
+                        lastPartPath = update.lastPartPath,
+                        updatedAt = System.currentTimeMillis()
+                    )
+                    dao.update(latest)
+                }
+                result.onSuccess { done ->
+                    refreshTempCacheSize()
+                    emitMessage(
+                        "Reloaded & converted ${done.partsCompleted} MP4 part(s) • Freed ${Formatters.formatBytes(done.tempReclaimedBytes)} temp."
+                    )
+                }.onFailure { err ->
+                    if (err is kotlinx.coroutines.CancellationException) {
+                        dao.update(latest.copy(statusName = DownloadStatus.CANCELLED.name, errorMessage = "Cancelled by user.", updatedAt = System.currentTimeMillis()))
+                    } else {
+                        dao.update(latest.copy(statusName = DownloadStatus.FAILED.name, errorMessage = err.message ?: "Connection lost. Tap Reload to retry.", updatedAt = System.currentTimeMillis()))
+                        emitMessage(err.message ?: "Download failed. Tap Reload to retry.")
+                    }
+                    refreshTempCacheSize()
+                }
+                activeJobs.remove(record.id)
+                pausedJobIds.remove(record.id)
+            }
+            activeJobs[record.id] = job
         }
     }
 

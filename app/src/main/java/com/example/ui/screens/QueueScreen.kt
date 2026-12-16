@@ -25,7 +25,9 @@ import androidx.compose.material.icons.rounded.DownloadDone
 import androidx.compose.material.icons.rounded.ErrorOutline
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Visibility
+import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -66,6 +68,7 @@ fun QueueScreen(
     onClearFinished: () -> Unit,
     onPreviewRecord: (DownloadRecord) -> Unit,
     onPauseResumeRecord: (DownloadRecord) -> Unit,
+    onRetryRecord: (DownloadRecord) -> Unit,
     onCancelRecord: (DownloadRecord) -> Unit,
     onDeleteRecord: (DownloadRecord) -> Unit,
     modifier: Modifier = Modifier
@@ -192,6 +195,7 @@ fun QueueScreen(
                 record = record,
                 onPreview = { onPreviewRecord(record) },
                 onPauseResume = { onPauseResumeRecord(record) },
+                onRetry = { onRetryRecord(record) },
                 onCancel = { onCancelRecord(record) },
                 onDelete = { onDeleteRecord(record) }
             )
@@ -204,6 +208,7 @@ private fun DownloadRecordCard(
     record: DownloadRecord,
     onPreview: () -> Unit,
     onPauseResume: () -> Unit,
+    onRetry: () -> Unit,
     onCancel: () -> Unit,
     onDelete: () -> Unit
 ) {
@@ -366,6 +371,26 @@ private fun DownloadRecordCard(
                         style = MaterialTheme.typography.bodySmall,
                         color = Color(0xFFFDA4AF)
                     )
+                }
+            }
+
+            if (record.status == DownloadStatus.FAILED || record.status == DownloadStatus.CANCELLED) {
+                Spacer(modifier = Modifier.height(10.dp))
+                Button(
+                    onClick = onRetry,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(42.dp)
+                        .testTag("reload_download_button_${record.id}"),
+                    shape = RoundedCornerShape(10.dp),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = ElectricCyan,
+                        contentColor = Color(0xFF041A21)
+                    )
+                ) {
+                    Icon(Icons.Rounded.Refresh, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text("Reload Download", style = MaterialTheme.typography.labelLarge)
                 }
             }
 

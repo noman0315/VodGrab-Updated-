@@ -41,7 +41,7 @@
     <string name="cut_size_label">Max Part Size (MB)</string>
     <string name="cut_time_start">Start (HH:MM:SS)</string>
     <string name="cut_time_end">End (HH:MM:SS)</string>
-    <string name="cut_segment_label">Segment Length</string>
+    <string name="cut_segment_label">Time Split Every (Minutes)</string>
 
     <!-- Clips Explorer -->
     <string name="clips_title">Twitch &amp; Kick Clips</string>

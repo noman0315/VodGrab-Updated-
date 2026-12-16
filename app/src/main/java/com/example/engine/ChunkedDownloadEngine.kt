@@ -89,6 +89,7 @@ class ChunkedDownloadEngine(private val context: Context) {
         maxPartSizeMb: Int,
         timeStartText: String,
         timeEndText: String,
+        segmentDurationSeconds: Int,
         durationSeconds: Long,
         instantTempCleanup: Boolean,
         isPaused: () -> Boolean,
@@ -105,6 +106,7 @@ class ChunkedDownloadEngine(private val context: Context) {
                     maxPartSizeMb = maxPartSizeMb,
                     timeStartText = timeStartText,
                     timeEndText = timeEndText,
+                    segmentDurationSeconds = segmentDurationSeconds,
                     instantTempCleanup = instantTempCleanup,
                     isPaused = isPaused,
                     onPartSaved = onPartSaved,
@@ -118,6 +120,7 @@ class ChunkedDownloadEngine(private val context: Context) {
                     maxPartSizeMb = maxPartSizeMb,
                     timeStartText = timeStartText,
                     timeEndText = timeEndText,
+                    segmentDurationSeconds = segmentDurationSeconds,
                     durationSeconds = durationSeconds,
                     instantTempCleanup = instantTempCleanup,
                     isPaused = isPaused,
@@ -163,6 +166,7 @@ class ChunkedDownloadEngine(private val context: Context) {
         maxPartSizeMb: Int,
         timeStartText: String,
         timeEndText: String,
+        segmentDurationSeconds: Int,
         instantTempCleanup: Boolean,
         isPaused: () -> Boolean,
         onPartSaved: suspend (SavedPartInfo) -> Unit,
@@ -191,6 +195,7 @@ class ChunkedDownloadEngine(private val context: Context) {
         }
 
         val maxPartBytes = maxPartSizeMb.coerceAtLeast(1) * 1024L * 1024L
+        val splitSeconds = segmentDurationSeconds.coerceAtLeast(0).toDouble()
         var totalSaved = 0L
         var totalReclaimed = 0L
         var lastUriString: String? = null
@@ -198,7 +203,11 @@ class ChunkedDownloadEngine(private val context: Context) {
         var currentTempTs = newTempFile(safeName, partNumber, "ts")
         var currentOut = FileOutputStream(currentTempTs)
         var currentPartBytes = 0L
-        var estimatedTotalParts = 1
+        var currentPartDuration = 0.0
+        var estimatedTotalParts = if (cutMode == CutMode.TIME && splitSeconds > 0.0) {
+            val totalDur = selectedSegments.sumOf { it.durationSeconds }
+            kotlin.math.ceil(totalDur / splitSeconds).toInt().coerceAtLeast(1)
+        } else 1
         val buffer = ByteArray(ioBufferSize)
 
         try {
@@ -246,6 +255,7 @@ class ChunkedDownloadEngine(private val context: Context) {
                         currentPartBytes += read
                     }
                 }
+                currentPartDuration += segment.durationSeconds
 
                 onProgress(
                     DownloadProgressUpdate(
@@ -260,7 +270,8 @@ class ChunkedDownloadEngine(private val context: Context) {
                 )
 
                 val shouldSplitBySize = cutMode == CutMode.SIZE && currentPartBytes >= maxPartBytes && index < totalSegments - 1
-                if (shouldSplitBySize) {
+                val shouldSplitByTime = cutMode == CutMode.TIME && splitSeconds > 0.0 && currentPartDuration >= splitSeconds && index < totalSegments - 1
+                if (shouldSplitBySize || shouldSplitByTime) {
                     currentOut.flush()
                     currentOut.close()
 
@@ -271,7 +282,7 @@ class ChunkedDownloadEngine(private val context: Context) {
                         progressFraction = progressFraction.coerceIn(0f, 0.98f),
                         totalSavedSoFar = totalSaved,
                         totalReclaimedSoFar = totalReclaimed,
-                        estimatedParts = partNumber + 1,
+                        estimatedParts = estimatedTotalParts.coerceAtLeast(partNumber + 1),
                         instantTempCleanup = instantTempCleanup,
                         onPartSaved = onPartSaved,
                         onProgress = onProgress
@@ -281,10 +292,11 @@ class ChunkedDownloadEngine(private val context: Context) {
                     lastUriString = finalizeResult.third
 
                     partNumber++
-                    estimatedTotalParts = partNumber
+                    estimatedTotalParts = estimatedTotalParts.coerceAtLeast(partNumber)
                     currentTempTs = newTempFile(safeName, partNumber, "ts")
                     currentOut = FileOutputStream(currentTempTs)
                     currentPartBytes = 0L
+                    currentPartDuration = 0.0
                 }
             }
 
@@ -544,6 +556,7 @@ class ChunkedDownloadEngine(private val context: Context) {
         maxPartSizeMb: Int,
         timeStartText: String,
         timeEndText: String,
+        segmentDurationSeconds: Int,
         durationSeconds: Long,
         instantTempCleanup: Boolean,
         isPaused: () -> Boolean,
@@ -562,6 +575,7 @@ class ChunkedDownloadEngine(private val context: Context) {
             maxPartSizeBytes = maxPartSizeMb.coerceAtLeast(1) * 1024L * 1024L,
             timeStartText = timeStartText,
             timeEndText = timeEndText,
+            segmentDurationSeconds = segmentDurationSeconds,
             durationSeconds = durationSeconds
         )
 
@@ -747,6 +761,7 @@ class ChunkedDownloadEngine(private val context: Context) {
         maxPartSizeBytes: Long,
         timeStartText: String,
         timeEndText: String,
+        segmentDurationSeconds: Int,
         durationSeconds: Long
     ): List<Pair<Long, Long>> {
         if (!supportsRange || totalLength <= 0L || cutMode == CutMode.NONE) {
@@ -771,11 +786,28 @@ class ChunkedDownloadEngine(private val context: Context) {
                         .coerceIn(0L, durationSeconds)
                     val endSec = (Formatters.parseTimeToSeconds(timeEndText) ?: durationSeconds)
                         .coerceIn(startSec + 1L, durationSeconds)
-                    val startByte = ((startSec.toDouble() / durationSeconds) * totalLength).toLong()
+                    val rangeStartByte = ((startSec.toDouble() / durationSeconds) * totalLength).toLong()
                         .coerceIn(0L, totalLength - 1L)
-                    val endByte = ((endSec.toDouble() / durationSeconds) * totalLength).toLong()
-                        .coerceIn(startByte, totalLength - 1L)
-                    listOf(startByte to endByte)
+                    val rangeEndByte = ((endSec.toDouble() / durationSeconds) * totalLength).toLong()
+                        .coerceIn(rangeStartByte, totalLength - 1L)
+
+                    val stepSec = segmentDurationSeconds.toLong()
+                    if (stepSec > 0L && (endSec - startSec) > stepSec) {
+                        val list = mutableListOf<Pair<Long, Long>>()
+                        var cursorSec = startSec
+                        while (cursorSec < endSec) {
+                            val nextSec = (cursorSec + stepSec).coerceAtMost(endSec)
+                            val bStart = ((cursorSec.toDouble() / durationSeconds) * totalLength).toLong()
+                                .coerceIn(rangeStartByte, rangeEndByte)
+                            val bEnd = ((nextSec.toDouble() / durationSeconds) * totalLength).toLong()
+                                .coerceIn(bStart, rangeEndByte)
+                            list.add(bStart to bEnd)
+                            cursorSec = nextSec
+                        }
+                        list
+                    } else {
+                        listOf(rangeStartByte to rangeEndByte)
+                    }
                 }
             }
             CutMode.NONE -> listOf(0L to totalLength - 1L)

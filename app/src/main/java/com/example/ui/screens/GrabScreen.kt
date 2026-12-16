@@ -497,6 +497,29 @@ fun GrabScreen(
                                     }
                                 }
                             }
+                            Spacer(modifier = Modifier.height(10.dp))
+                            OutlinedTextField(
+                                value = (settings.segmentDurationSeconds / 60).coerceAtLeast(1).toString(),
+                                onValueChange = { raw ->
+                                    val mins = raw.filter { it.isDigit() }.toIntOrNull()
+                                    if (mins != null && mins in 1..240) {
+                                        onUpdateCut(
+                                            CutMode.TIME,
+                                            settings.maxPartSizeMb,
+                                            settings.timeStartText,
+                                            settings.timeEndText,
+                                            mins * 60
+                                        )
+                                    }
+                                },
+                                label = { Text("Custom split interval (minutes)") },
+                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                                singleLine = true,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("custom_time_split_input"),
+                                shape = RoundedCornerShape(12.dp)
+                            )
                         }
                     }
                 }
