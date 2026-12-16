@@ -22,6 +22,6 @@ dependencyResolutionManagement {
   }
 }
 
-rootProject.name = "VodGrab"
+rootProject.name = "ClipForge"
 
 include(":app")

@@ -18,7 +18,7 @@ permissions:
 
 jobs:
   build-apk:
-    name: Build VodGrab APK
+    name: Build ClipForge APK
     runs-on: ubuntu-latest
 
     steps:
@@ -79,8 +79,8 @@ jobs:
           OUT_DIR="app/build/outputs/apk/debug"
           mkdir -p release-apks
           if [ -f "$OUT_DIR/app-debug.apk" ]; then
-            cp "$OUT_DIR/app-debug.apk" "release-apks/VodGrab-debug.apk"
-            echo "apk_path=release-apks/VodGrab-debug.apk" >> "$GITHUB_OUTPUT"
+            cp "$OUT_DIR/app-debug.apk" "release-apks/ClipForge-debug.apk"
+            echo "apk_path=release-apks/ClipForge-debug.apk" >> "$GITHUB_OUTPUT"
           else
             echo "Error: APK not found in $OUT_DIR"
             exit 1
@@ -89,7 +89,7 @@ jobs:
       - name: Upload APK Artifact
         uses: actions/upload-artifact@v4
         with:
-          name: VodGrab-APK
+          name: ClipForge-APK
           path: ${{ steps.rename_apk.outputs.apk_path }}
           retention-days: 30
 
@@ -98,11 +98,11 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ startsWith(github.ref, 'refs/tags/') && github.ref_name || 'latest' }}
-          name: ${{ startsWith(github.ref, 'refs/tags/') && format('VodGrab {0}', github.ref_name) || 'VodGrab Latest Build' }}
+          name: ${{ startsWith(github.ref, 'refs/tags/') && format('ClipForge {0}', github.ref_name) || 'ClipForge Latest Build' }}
           body: |
-            Automated Android APK build for **VodGrab**.
+            Automated Android APK build for **ClipForge**.
 
-            Download `VodGrab-debug.apk` below and install it directly on your Android device.
+            Download `ClipForge-debug.apk` below and install it directly on your Android device.
           files: ${{ steps.rename_apk.outputs.apk_path }}
           prerelease: ${{ !startsWith(github.ref, 'refs/tags/') }}
           draft: false

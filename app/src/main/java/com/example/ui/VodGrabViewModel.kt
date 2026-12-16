@@ -41,6 +41,7 @@ data class VodGrabUiState(
     val isResolvingPreview: Boolean = false,
     val activePreview: MediaPreviewInfo? = null,
     val showPreviewDialog: Boolean = false,
+    val showDisclaimerDialog: Boolean = false,
     val tempCacheBytes: Long = 0L,
 
     // Clips Explorer
@@ -220,6 +221,13 @@ class VodGrabViewModel(application: Application) : AndroidViewModel(application)
 
     fun dismissPreview() {
         _uiState.update { it.copy(showPreviewDialog = false) }
+    }
+
+    fun acceptDisclaimer() {
+        _uiState.update { it.copy(showDisclaimerDialog = false) }
+        viewModelScope.launch {
+            settingsRepo.setDisclaimerAccepted(true)
+        }
     }
 
     fun startDownloadFromCurrentUrl() {

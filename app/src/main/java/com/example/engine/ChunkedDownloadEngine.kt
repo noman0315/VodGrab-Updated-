@@ -428,9 +428,9 @@ class ChunkedDownloadEngine(private val context: Context) {
             mimeType = mimeType
         )
         val locationPath = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            "Movies/VodGrab/$displayName"
+            "Movies/ClipForge/$displayName"
         } else {
-            File(context.getExternalFilesDir(Environment.DIRECTORY_MOVIES), "VodGrab/$displayName").absolutePath
+            File(context.getExternalFilesDir(Environment.DIRECTORY_MOVIES), "ClipForge/$displayName").absolutePath
         }
 
         onPartSaved(
@@ -650,7 +650,7 @@ class ChunkedDownloadEngine(private val context: Context) {
 
                 val reqBuilder = Request.Builder()
                     .url(downloadUrl)
-                    .header("User-Agent", "Mozilla/5.0 (Android 14; VodGrab)")
+                    .header("User-Agent", "Mozilla/5.0 (Android 14; ClipForge)")
                 if (supportsRange && range.first >= 0 && range.second >= range.first) {
                     reqBuilder.header("Range", "bytes=${range.first}-${range.second}")
                 }
@@ -729,9 +729,9 @@ class ChunkedDownloadEngine(private val context: Context) {
                     mimeType = "video/mp4"
                 )
                 val locationPath = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                    "Movies/VodGrab/$displayName"
+                    "Movies/ClipForge/$displayName"
                 } else {
-                    File(context.getExternalFilesDir(Environment.DIRECTORY_MOVIES), "VodGrab/$displayName").absolutePath
+                    File(context.getExternalFilesDir(Environment.DIRECTORY_MOVIES), "ClipForge/$displayName").absolutePath
                 }
                 lastUriString = savedPath
                 totalSaved += partWritten
@@ -799,7 +799,7 @@ class ChunkedDownloadEngine(private val context: Context) {
             val req = Request.Builder()
                 .url(url)
                 .head()
-                .header("User-Agent", "Mozilla/5.0 (Android 14; VodGrab)")
+                .header("User-Agent", "Mozilla/5.0 (Android 14; ClipForge)")
                 .build()
             client.newCall(req).execute().use { resp ->
                 val len = resp.header("Content-Length")?.toLongOrNull() ?: 0L
@@ -875,7 +875,7 @@ class ChunkedDownloadEngine(private val context: Context) {
             val values = ContentValues().apply {
                 put(MediaStore.Video.Media.DISPLAY_NAME, displayName)
                 put(MediaStore.Video.Media.MIME_TYPE, mimeType)
-                put(MediaStore.Video.Media.RELATIVE_PATH, "${Environment.DIRECTORY_MOVIES}/VodGrab")
+                put(MediaStore.Video.Media.RELATIVE_PATH, "${Environment.DIRECTORY_MOVIES}/ClipForge")
                 put(MediaStore.Video.Media.IS_PENDING, 1)
             }
             val uri = resolver.insert(MediaStore.Video.Media.EXTERNAL_CONTENT_URI, values)
@@ -890,7 +890,7 @@ class ChunkedDownloadEngine(private val context: Context) {
             resolver.update(uri, values, null, null)
             uri.toString()
         } else {
-            val outDir = File(context.getExternalFilesDir(Environment.DIRECTORY_MOVIES), "VodGrab")
+            val outDir = File(context.getExternalFilesDir(Environment.DIRECTORY_MOVIES), "ClipForge")
                 .apply { mkdirs() }
             val dest = File(outDir, displayName)
             tempFile.copyTo(dest, overwrite = true)

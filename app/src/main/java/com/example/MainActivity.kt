@@ -42,6 +42,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.data.DownloadStatus
 import com.example.ui.MainTab
 import com.example.ui.VodGrabViewModel
+import com.example.ui.components.DisclaimerDialog
 import com.example.ui.components.MediaPreviewDialog
 import com.example.ui.screens.ClipsScreen
 import com.example.ui.screens.EngineScreen
@@ -232,6 +233,13 @@ class MainActivity : ComponentActivity() {
                         info = preview,
                         onDismiss = viewModel::dismissPreview,
                         onDownloadClick = { viewModel.startDownloadFromPreview(preview) }
+                    )
+                }
+
+                if (!settings.disclaimerAccepted) {
+                    DisclaimerDialog(
+                        onAccept = viewModel::acceptDisclaimer,
+                        onDecline = { finish() }
                     )
                 }
             }

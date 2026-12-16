@@ -1,6 +1,6 @@
 {
-  "name": "VodGrab",
-  "description": "Fast English stream and clip downloader with auto-paste capture, smart size and time cutting, instant temporary file cleanup, video preview, yt-dlp release tracking, and configurable AdMob slots.",
+  "name": "ClipForge",
+  "description": "Fast creator stream and clip cutter with auto-MP4 conversion, smart size and time splitting, instant temporary file cleanup, video preview, pause/resume downloads, and yt-dlp release tracking.",
   "requestFramePermissions": [],
   "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
 }

@@ -135,7 +135,7 @@ fun FilesScreen(
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                         Text(
-                            text = "Internal Storage / Movies / VodGrab",
+                            text = "Internal Storage / Movies / ClipForge",
                             fontFamily = JetBrainsMonoFontFamily,
                             style = MaterialTheme.typography.bodySmall,
                             color = ElectricCyan,

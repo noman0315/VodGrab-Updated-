@@ -29,7 +29,7 @@ class YtDlpUpdateService {
                 val builder = Request.Builder()
                     .url(url)
                     .header("Accept", "application/vnd.github+json")
-                    .header("User-Agent", "VodGrab-Android-Optimizer")
+                    .header("User-Agent", "ClipForge-Android-Optimizer")
                 cachedEtag?.takeIf { cachedRelease?.channel == channel }?.let {
                     builder.header("If-None-Match", it)
                 }
@@ -114,7 +114,7 @@ class YtDlpUpdateService {
                 }
             }
         }
-        flags += "-o \"VodGrab_%(title).50s_part%(autonumber)02d.%(ext)s\""
+        flags += "-o \"ClipForge_%(title).50s_part%(autonumber)02d.%(ext)s\""
         flags += "\"$url\""
         return flags.joinToString(" \\\n  ")
     }

@@ -28,6 +28,7 @@ data class AppSettings(
     val ytDlpAutoCheck: Boolean = true,
     val installedYtDlpVersion: String = "2025.03.31",
     val lastYtDlpCheckMillis: Long = 0L,
+    val disclaimerAccepted: Boolean = false,
     val adMobConfig: AdMobConfig = AdMobConfig()
 )
 
@@ -45,6 +46,7 @@ class SettingsRepository(private val context: Context) {
         val YTDLP_AUTO_CHECK = booleanPreferencesKey("ytdlp_auto_check")
         val YTDLP_VERSION = stringPreferencesKey("ytdlp_version")
         val YTDLP_LAST_CHECK = longPreferencesKey("ytdlp_last_check")
+        val DISCLAIMER_ACCEPTED = booleanPreferencesKey("disclaimer_accepted")
 
         val ADS_ENABLED = booleanPreferencesKey("ads_enabled")
         val ADS_TEST_MODE = booleanPreferencesKey("ads_test_mode")
@@ -67,6 +69,7 @@ class SettingsRepository(private val context: Context) {
             ytDlpAutoCheck = prefs[Keys.YTDLP_AUTO_CHECK] ?: true,
             installedYtDlpVersion = prefs[Keys.YTDLP_VERSION] ?: "2025.03.31",
             lastYtDlpCheckMillis = prefs[Keys.YTDLP_LAST_CHECK] ?: 0L,
+            disclaimerAccepted = prefs[Keys.DISCLAIMER_ACCEPTED] ?: false,
             adMobConfig = AdMobConfig(
                 enabled = prefs[Keys.ADS_ENABLED] ?: true,
                 testMode = prefs[Keys.ADS_TEST_MODE] ?: true,
@@ -114,6 +117,10 @@ class SettingsRepository(private val context: Context) {
             it[Keys.YTDLP_VERSION] = version
             it[Keys.YTDLP_LAST_CHECK] = timestamp
         }
+    }
+
+    suspend fun setDisclaimerAccepted(accepted: Boolean) {
+        context.vodGrabDataStore.edit { it[Keys.DISCLAIMER_ACCEPTED] = accepted }
     }
 
     suspend fun saveAdMobConfig(config: AdMobConfig) {
