@@ -356,6 +356,9 @@ class VodGrabViewModel(application: Application) : AndroidViewModel(application)
                         partsCompleted = update.partsCompleted,
                         partsTotal = update.partsTotal,
                         savedBytes = update.savedBytes,
+                        estimatedTotalBytes = update.estimatedTotalBytes,
+                        speedBytesPerSec = update.speedBytesPerSec,
+                        etaSeconds = update.etaSeconds,
                         tempReclaimedBytes = update.tempReclaimedBytes,
                         lastPartPath = update.lastPartPath,
                         updatedAt = System.currentTimeMillis()
@@ -478,6 +481,9 @@ class VodGrabViewModel(application: Application) : AndroidViewModel(application)
                         partsCompleted = update.partsCompleted,
                         partsTotal = update.partsTotal,
                         savedBytes = update.savedBytes,
+                        estimatedTotalBytes = update.estimatedTotalBytes,
+                        speedBytesPerSec = update.speedBytesPerSec,
+                        etaSeconds = update.etaSeconds,
                         tempReclaimedBytes = update.tempReclaimedBytes,
                         lastPartPath = update.lastPartPath,
                         updatedAt = System.currentTimeMillis()

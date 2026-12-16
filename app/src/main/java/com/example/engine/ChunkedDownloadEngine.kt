@@ -36,6 +36,9 @@ data class DownloadProgressUpdate(
     val savedBytes: Long,
     val tempReclaimedBytes: Long,
     val lastPartPath: String?,
+    val estimatedTotalBytes: Long = 0L,
+    val speedBytesPerSec: Long = 0L,
+    val etaSeconds: Long = -1L,
     val message: String? = null
 )
 
@@ -209,6 +212,8 @@ class ChunkedDownloadEngine(private val context: Context) {
             kotlin.math.ceil(totalDur / splitSeconds).toInt().coerceAtLeast(1)
         } else 1
         val buffer = ByteArray(ioBufferSize)
+        val startedAtMs = System.currentTimeMillis()
+        var lastReportMs = 0L
 
         try {
             val totalSegments = selectedSegments.size
@@ -253,19 +258,58 @@ class ChunkedDownloadEngine(private val context: Context) {
                         if (read == -1) break
                         currentOut.write(buffer, 0, read)
                         currentPartBytes += read
+
+                        val now = System.currentTimeMillis()
+                        if (now - lastReportMs >= 200L) {
+                            lastReportMs = now
+                            val downloadedSoFar = totalSaved + currentPartBytes
+                            val elapsedSec = ((now - startedAtMs) / 1000.0).coerceAtLeast(0.25)
+                            val speedBps = (downloadedSoFar / elapsedSec).toLong()
+                            val completedSegs = (index + 0.5).coerceAtLeast(0.5)
+                            val estTotal = ((downloadedSoFar / completedSegs) * totalSegments).toLong()
+                                .coerceAtLeast(downloadedSoFar)
+                            val eta = if (speedBps > 0L && estTotal > downloadedSoFar) {
+                                (estTotal - downloadedSoFar) / speedBps
+                            } else -1L
+                            onProgress(
+                                DownloadProgressUpdate(
+                                    status = DownloadStatus.DOWNLOADING,
+                                    progress = progressFraction.coerceIn(0f, 0.98f),
+                                    partsCompleted = partNumber - 1,
+                                    partsTotal = estimatedTotalParts.coerceAtLeast(partNumber),
+                                    savedBytes = downloadedSoFar,
+                                    tempReclaimedBytes = totalReclaimed,
+                                    lastPartPath = lastUriString,
+                                    estimatedTotalBytes = estTotal,
+                                    speedBytesPerSec = speedBps,
+                                    etaSeconds = eta
+                                )
+                            )
+                        }
                     }
                 }
                 currentPartDuration += segment.durationSeconds
 
+                val downloadedSoFar = totalSaved + currentPartBytes
+                val elapsedSec = ((System.currentTimeMillis() - startedAtMs) / 1000.0).coerceAtLeast(0.25)
+                val speedBps = (downloadedSoFar / elapsedSec).toLong()
+                val estTotal = ((downloadedSoFar.toDouble() / (index + 1)) * totalSegments).toLong()
+                    .coerceAtLeast(downloadedSoFar)
+                val eta = if (speedBps > 0L && estTotal > downloadedSoFar) {
+                    (estTotal - downloadedSoFar) / speedBps
+                } else -1L
                 onProgress(
                     DownloadProgressUpdate(
                         status = DownloadStatus.DOWNLOADING,
                         progress = progressFraction.coerceIn(0f, 0.98f),
                         partsCompleted = partNumber - 1,
                         partsTotal = estimatedTotalParts.coerceAtLeast(partNumber),
-                        savedBytes = totalSaved + currentPartBytes,
+                        savedBytes = downloadedSoFar,
                         tempReclaimedBytes = totalReclaimed,
-                        lastPartPath = lastUriString
+                        lastPartPath = lastUriString,
+                        estimatedTotalBytes = estTotal,
+                        speedBytesPerSec = speedBps,
+                        etaSeconds = eta
                     )
                 )
 
@@ -618,6 +662,7 @@ class ChunkedDownloadEngine(private val context: Context) {
                 }
 
                 var partWritten = 0L
+                val partStartedAtMs = System.currentTimeMillis()
                 client.newCall(reqBuilder.build()).execute().use { response ->
                     if (!response.isSuccessful && response.code != 206) {
                         error("Server returned HTTP ${response.code} for part $partNumber.")
@@ -643,8 +688,15 @@ class ChunkedDownloadEngine(private val context: Context) {
                                 output.write(buffer, 0, read)
                                 partWritten += read
                                 val now = System.currentTimeMillis()
-                                if (now - lastReport > 220L) {
+                                if (now - lastReport > 200L) {
                                     lastReport = now
+                                    val downloadedSoFar = totalSaved + partWritten
+                                    val elapsedSec = ((now - partStartedAtMs) / 1000.0).coerceAtLeast(0.25)
+                                    val speedBps = (partWritten / elapsedSec).toLong()
+                                    val estTotal = totalLength.coerceAtLeast(downloadedSoFar)
+                                    val eta = if (speedBps > 0L && estTotal > downloadedSoFar) {
+                                        (estTotal - downloadedSoFar) / speedBps
+                                    } else -1L
                                     val partFraction = if (expectedPartBytes > 0) {
                                         (partWritten.toFloat() / expectedPartBytes).coerceIn(0f, 1f)
                                     } else 0.5f
@@ -655,9 +707,12 @@ class ChunkedDownloadEngine(private val context: Context) {
                                             progress = overall.coerceIn(0f, 0.99f),
                                             partsCompleted = index,
                                             partsTotal = partsTotal,
-                                            savedBytes = totalSaved + partWritten,
+                                            savedBytes = downloadedSoFar,
                                             tempReclaimedBytes = totalReclaimed,
-                                            lastPartPath = lastUriString
+                                            lastPartPath = lastUriString,
+                                            estimatedTotalBytes = estTotal,
+                                            speedBytesPerSec = speedBps,
+                                            etaSeconds = eta
                                         )
                                     )
                                 }

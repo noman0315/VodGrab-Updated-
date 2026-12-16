@@ -319,6 +319,43 @@ private fun DownloadRecordCard(
                     trackColor = ObsidianSurfaceVariant
                 )
                 Spacer(modifier = Modifier.height(6.dp))
+                val downloadedText = Formatters.formatBytes(record.savedBytes)
+                val estimateText = if (record.estimatedTotalBytes > 0L) {
+                    " / ~${Formatters.formatBytes(record.estimatedTotalBytes)}"
+                } else {
+                    ""
+                }
+                val speedText = if (record.speedBytesPerSec > 0L && !isPaused) {
+                    "${Formatters.formatBytes(record.speedBytesPerSec)}/s"
+                } else if (isPaused) {
+                    "Paused"
+                } else {
+                    "Calculating..."
+                }
+                val etaText = if (record.etaSeconds >= 0L && !isPaused) {
+                    "ETA ${Formatters.formatDuration(record.etaSeconds)}"
+                } else {
+                    ""
+                }
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(bottom = 4.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = "$downloadedText$estimateText",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = ElectricCyan,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                    Text(
+                        text = if (etaText.isNotEmpty()) "$speedText • $etaText" else speedText,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
             }
 
             Row(
