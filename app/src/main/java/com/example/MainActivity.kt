@@ -7,6 +7,7 @@ import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.viewModels
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material.icons.Icons
@@ -39,6 +40,8 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.example.ads.UnityAdsManager
+import com.example.ads.UnityBannerAdView
 import com.example.data.DownloadStatus
 import com.example.ui.MainTab
 import com.example.ui.VodGrabViewModel
@@ -62,6 +65,7 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
         handleIncomingIntent(intent)
+        UnityAdsManager.initialize(this)
 
         setContent {
             VodGrabTheme {
@@ -76,6 +80,11 @@ class MainActivity : ComponentActivity() {
                 LaunchedEffect(Unit) {
                     viewModel.messages.collect { msg ->
                         snackbarHostState.showSnackbar(msg)
+                        if (msg.contains("Converted ", ignoreCase = true) ||
+                            msg.contains("Reloaded & converted", ignoreCase = true)
+                        ) {
+                            UnityAdsManager.showInterstitialIfReady(this@MainActivity)
+                        }
                     }
                 }
 
@@ -102,10 +111,12 @@ class MainActivity : ComponentActivity() {
                     containerColor = ObsidianBg,
                     snackbarHost = { SnackbarHost(snackbarHostState) },
                     bottomBar = {
-                        NavigationBar(
-                            containerColor = ObsidianSurface,
-                            contentColor = MaterialTheme.colorScheme.onSurface
-                        ) {
+                        Column {
+                            UnityBannerAdView()
+                            NavigationBar(
+                                containerColor = ObsidianSurface,
+                                contentColor = MaterialTheme.colorScheme.onSurface
+                            ) {
                             val navItems = listOf(
                                 Triple(MainTab.GRAB, stringResource(R.string.nav_grab), Icons.Rounded.Download to Icons.Outlined.Download),
                                 Triple(MainTab.CLIPS, stringResource(R.string.nav_clips), Icons.Rounded.MovieCreation to Icons.Outlined.MovieCreation),
@@ -167,6 +178,7 @@ class MainActivity : ComponentActivity() {
                                     )
                                 )
                             }
+                        }
                         }
                     }
                 ) { innerPadding ->
