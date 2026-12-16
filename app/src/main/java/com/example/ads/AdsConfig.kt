@@ -31,7 +31,7 @@ object AdsConfig {
     const val UNITY_REWARDED_PLACEMENT: String = "Rewarded_Android"
 
     // Minimum gap between interstitial ads (prevents spamming users)
-    const val INTERSTITIAL_COOLDOWN_MS: Long = 180_000L // 3 minutes
+    const val INTERSTITIAL_COOLDOWN_MS: Long = 120_000L // 2 minutes
 
     // --- AdMob Settings (for future Play Store release) ---
     const val ADMOB_TEST_MODE: Boolean = true
