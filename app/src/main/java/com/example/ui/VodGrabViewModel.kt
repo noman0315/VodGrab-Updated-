@@ -557,6 +557,7 @@ class VodGrabViewModel(application: Application) : AndroidViewModel(application)
             )
             downloadEngine.purgeTempCache()
             refreshTempCacheSize()
+            emitMessage("Download cancelled.")
         }
     }
 
