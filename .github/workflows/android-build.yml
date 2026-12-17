@@ -80,8 +80,13 @@ jobs:
           mkdir -p release-apks
           if [ -n "$RELEASE_KEYSTORE_BASE64" ] && [ -n "$STORE_PASSWORD" ] && [ -n "$KEY_PASSWORD" ]; then
             echo "Building Signed Release APK..."
+            STORE_PASSWORD="$(printf '%s' "$STORE_PASSWORD" | tr -d '\r\n')"
+            KEY_PASSWORD="$(printf '%s' "$KEY_PASSWORD" | tr -d '\r\n')"
+            export STORE_PASSWORD KEY_PASSWORD
             printf '%s' "$RELEASE_KEYSTORE_BASE64" | tr -d '[:space:]' | base64 -d > my-upload-key.jks
             export KEYSTORE_PATH="$PWD/my-upload-key.jks"
+            echo "Decoded keystore size: $(wc -c < my-upload-key.jks) bytes | storePassLen=${#STORE_PASSWORD} | keyPassLen=${#KEY_PASSWORD}"
+            keytool -list -keystore my-upload-key.jks -alias upload -storepass "$STORE_PASSWORD" > /dev/null
             gradle :app:assembleRelease --no-daemon --no-configuration-cache
             OUT_APK="app/build/outputs/apk/release/app-release.apk"
             if [ -f "$OUT_APK" ]; then
