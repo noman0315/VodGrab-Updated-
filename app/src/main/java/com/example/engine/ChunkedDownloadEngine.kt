@@ -554,7 +554,8 @@ class ChunkedDownloadEngine(private val context: Context) {
 
     /**
      * Lossless native Android remuxer (MediaExtractor -> MediaMuxer).
-     * Converts cut MPEG-TS segments straight into a real .mp4 file without slow re-encoding.
+     * Normalizes MPEG-TS timestamps monotonically per track so cut Twitch/Kick segments
+     * reliably save as clean .mp4 files playable in CapCut, VN, and gallery players.
      */
     private fun remuxToMp4(inputFile: File, outputMp4: File): Boolean {
         var extractor: MediaExtractor? = null
@@ -566,18 +567,22 @@ class ChunkedDownloadEngine(private val context: Context) {
 
             muxer = MediaMuxer(outputMp4.absolutePath, MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4)
             val trackIndexMap = mutableMapOf<Int, Int>()
-            var maxBufferSize = 512 * 1024
+            var maxBufferSize = 1024 * 1024
 
             for (i in 0 until trackCount) {
                 val format = extractor.getTrackFormat(i)
                 val mime = format.getString(MediaFormat.KEY_MIME).orEmpty()
                 if (mime.startsWith("video/") || mime.startsWith("audio/")) {
-                    extractor.selectTrack(i)
-                    val dstIndex = muxer.addTrack(format)
-                    trackIndexMap[i] = dstIndex
-                    if (format.containsKey(MediaFormat.KEY_MAX_INPUT_SIZE)) {
-                        val size = format.getInteger(MediaFormat.KEY_MAX_INPUT_SIZE)
-                        if (size > maxBufferSize) maxBufferSize = size
+                    try {
+                        val dstIndex = muxer.addTrack(format)
+                        extractor.selectTrack(i)
+                        trackIndexMap[i] = dstIndex
+                        if (format.containsKey(MediaFormat.KEY_MAX_INPUT_SIZE)) {
+                            val size = format.getInteger(MediaFormat.KEY_MAX_INPUT_SIZE)
+                            if (size > maxBufferSize) maxBufferSize = size
+                        }
+                    } catch (_: Throwable) {
+                        // Skip unsupported auxiliary tracks (e.g., timed metadata)
                     }
                 }
             }
@@ -587,19 +592,40 @@ class ChunkedDownloadEngine(private val context: Context) {
 
             val buffer = ByteBuffer.allocate(maxBufferSize)
             val bufferInfo = MediaCodec.BufferInfo()
+            var basePtsUs: Long? = null
+            val lastPtsPerTrack = HashMap<Int, Long>()
+            var samplesWritten = 0
+
             while (true) {
                 bufferInfo.offset = 0
                 val sampleSize = extractor.readSampleData(buffer, 0)
                 if (sampleSize < 0) break
                 val trackIndex = extractor.sampleTrackIndex
                 val dstTrack = trackIndexMap[trackIndex]
-                if (dstTrack != null) {
+                if (dstTrack != null && sampleSize > 0) {
+                    val rawPts = extractor.sampleTime.coerceAtLeast(0L)
+                    if (basePtsUs == null) basePtsUs = rawPts
+                    val normalizedPts = (rawPts - basePtsUs).coerceAtLeast(0L)
+                    val prevPts = lastPtsPerTrack[dstTrack]
+                    val safePts = if (prevPts != null && normalizedPts <= prevPts) {
+                        prevPts + 1000L
+                    } else {
+                        normalizedPts
+                    }
+                    lastPtsPerTrack[dstTrack] = safePts
+
                     bufferInfo.size = sampleSize
-                    bufferInfo.presentationTimeUs = extractor.sampleTime.coerceAtLeast(0L)
+                    bufferInfo.presentationTimeUs = safePts
                     bufferInfo.flags = extractor.sampleFlags
                     muxer.writeSampleData(dstTrack, buffer, bufferInfo)
+                    samplesWritten++
                 }
                 extractor.advance()
+            }
+
+            if (samplesWritten == 0) {
+                if (outputMp4.exists()) outputMp4.delete()
+                return false
             }
 
             muxer.stop()

@@ -29,7 +29,7 @@
     <string name="auto_download_desc">Immediately resolves and queues any valid link pasted or shared.</string>
     <string name="auto_clean_label">Instant temp cleanup</string>
     <string name="auto_clean_desc">Deletes each temporary part immediately after saving to keep storage free.</string>
-    <string name="stat_reclaimed">Temp Reclaimed</string>
+    <string name="stat_reclaimed">Temp Freed</string>
     <string name="stat_parts">Parts Saved</string>
     <string name="stat_active">Active Jobs</string>
 

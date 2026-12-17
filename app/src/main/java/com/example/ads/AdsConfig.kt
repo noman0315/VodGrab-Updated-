@@ -23,8 +23,8 @@ object AdsConfig {
     val ACTIVE_NETWORK: AdNetwork = AdNetwork.UNITY_ADS
 
     // --- Unity Ads Settings (your live credentials) ---
-    // IMPORTANT: Keep true while testing on your own device; flip to false before APKPure release!
-    const val UNITY_TEST_MODE: Boolean = true
+    // Live production mode enabled for APKPure release.
+    const val UNITY_TEST_MODE: Boolean = false
     const val UNITY_GAME_ID: String = "800537283"
     const val UNITY_BANNER_PLACEMENT: String = "BP_Banner_Android"
     const val UNITY_INTERSTITIAL_PLACEMENT: String = "BP_Interstitial_Android"
