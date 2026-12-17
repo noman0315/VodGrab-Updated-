@@ -3,6 +3,7 @@ package com.example.ads
 import android.app.Activity
 import android.content.Context
 import android.util.Log
+import com.example.BuildConfig
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.wrapContentHeight
@@ -41,17 +42,21 @@ object UnityAdsManager {
             AdsConfig.ACTIVE_NETWORK == AdsConfig.AdNetwork.UNITY_ADS &&
             AdsConfig.UNITY_GAME_ID.isNotBlank()
 
+    private val effectiveTestMode: Boolean
+        get() = AdsConfig.UNITY_TEST_MODE || BuildConfig.DEBUG
+
     fun initialize(context: Context) {
         if (!isActive || isInitialized) return
+        val testMode = effectiveTestMode
         runCatching {
             UnityAds.initialize(
                 context.applicationContext,
                 AdsConfig.UNITY_GAME_ID,
-                AdsConfig.UNITY_TEST_MODE,
+                testMode,
                 object : IUnityAdsInitializationListener {
                     override fun onInitializationComplete() {
                         isInitialized = true
-                        Log.d(TAG, "Unity Ads initialized (testMode=${AdsConfig.UNITY_TEST_MODE})")
+                        Log.d(TAG, "Unity Ads initialized (testMode=$testMode)")
                         loadInterstitial()
                     }
 
