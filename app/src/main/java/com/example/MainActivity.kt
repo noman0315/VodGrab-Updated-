@@ -108,7 +108,11 @@ class MainActivity : ComponentActivity() {
                             msg.contains("Converted ", ignoreCase = true) ||
                                 msg.contains("Reloaded & converted", ignoreCase = true) ||
                                 msg.contains("Download paused", ignoreCase = true) ||
-                                msg.contains("Download cancelled", ignoreCase = true)
+                                msg.contains("Download cancelled", ignoreCase = true) ||
+                                msg.contains("Trimmed MP4 saved", ignoreCase = true) ||
+                                msg.contains("Audio saved to", ignoreCase = true) ||
+                                msg.contains("Cover saved to", ignoreCase = true) ||
+                                (msg.contains("Saved ", ignoreCase = true) && msg.contains("clip(s)", ignoreCase = true))
                         if (lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED) && shouldShowInterstitial) {
                             UnityAdsManager.showInterstitialIfReady(this@MainActivity)
                         }
