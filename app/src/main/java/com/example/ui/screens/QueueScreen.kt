@@ -412,12 +412,14 @@ private fun DownloadRecordCard(
             }
 
             if (record.status == DownloadStatus.FAILED || record.status == DownloadStatus.CANCELLED) {
+                val resumePct = (record.progress * 100f).toInt().coerceIn(0, 99)
+                val canResume = record.savedBytes > 0L && record.progress > 0f
                 Spacer(modifier = Modifier.height(10.dp))
                 Button(
                     onClick = onRetry,
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(42.dp)
+                        .height(48.dp)
                         .testTag("reload_download_button_${record.id}"),
                     shape = RoundedCornerShape(10.dp),
                     colors = ButtonDefaults.buttonColors(
@@ -427,7 +429,10 @@ private fun DownloadRecordCard(
                 ) {
                     Icon(Icons.Rounded.Refresh, contentDescription = null, modifier = Modifier.size(18.dp))
                     Spacer(modifier = Modifier.width(6.dp))
-                    Text("Reload Download", style = MaterialTheme.typography.labelLarge)
+                    Text(
+                        text = if (canResume) "Resume from $resumePct%" else "Reload Download",
+                        style = MaterialTheme.typography.labelLarge
+                    )
                 }
             }
 

@@ -115,4 +115,12 @@
     <string name="studio_social_desc">Auto-calculate exact parts or duration fit for popular platforms and export losslessly.</string>
     <string name="studio_split_action">Split &amp; Save Parts</string>
     <string name="studio_open_button">Studio</string>
+
+    <!-- Quality & Bitrate Controls -->
+    <string name="quality_section_title">Quality &amp; Bitrate</string>
+    <string name="quality_resolution_label">Preferred Resolution</string>
+    <string name="quality_bitrate_label">Target Bitrate (Mbps)</string>
+    <string name="studio_bitrate_title">Bitrate &amp; Quality Export</string>
+    <string name="studio_bitrate_desc">Re-encode locally to hit your exact bitrate — e.g. keep 1080p at 4 Mbps instead of 6 Mbps.</string>
+    <string name="studio_compress_action">Export with Bitrate</string>
 </resources>

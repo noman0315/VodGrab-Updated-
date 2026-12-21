@@ -28,6 +28,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.AudioFile
 import androidx.compose.material.icons.rounded.AutoAwesome
@@ -38,6 +39,7 @@ import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.OpenInNew
 import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material.icons.rounded.Splitscreen
+import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material.icons.rounded.VideoLibrary
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -46,6 +48,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.RangeSlider
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
@@ -70,9 +73,11 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.R
+import com.example.data.VideoQuality
 import com.example.engine.SavedPartInfo
 import com.example.engine.SocialPlanResult
 import com.example.engine.SocialPreset
@@ -99,6 +104,7 @@ fun StudioScreen(
     onExtractAudio: (Long, Long) -> Unit,
     onSaveCover: (Long) -> Unit,
     onSplitForSocial: () -> Unit,
+    onExportWithBitrate: (VideoQuality, Float) -> Unit,
     calculatePlan: (VideoMediaInfo, SocialPreset) -> SocialPlanResult,
     modifier: Modifier = Modifier
 ) {
@@ -116,6 +122,10 @@ fun StudioScreen(
 
     var trimRange by remember(info?.uri) { mutableStateOf(0f..durationMs.toFloat()) }
     var coverPositionMs by remember(info?.uri) { mutableFloatStateOf(0f) }
+    var exportQuality by remember(info?.uri) { mutableStateOf(VideoQuality.P1080) }
+    var exportBitrateMbps by remember(info?.uri) { mutableFloatStateOf(4.0f) }
+    var customBitrateInput by remember(info?.uri) { mutableStateOf("4.0") }
+    val encodePresets = listOf(8f to "8M", 6f to "6M", 4f to "4M", 2.5f to "2.5M", 1.5f to "1.5M", 1f to "1M")
 
     LaunchedEffect(info?.uri, info?.durationMs) {
         if (info != null) {
@@ -561,6 +571,122 @@ fun StudioScreen(
                             Icon(Icons.Rounded.ContentCut, contentDescription = null, modifier = Modifier.size(18.dp))
                             Spacer(modifier = Modifier.width(8.dp))
                             Text(stringResource(R.string.studio_trim_action), style = MaterialTheme.typography.labelLarge)
+                        }
+                    }
+                }
+            }
+
+            // Audio Extraction & Cover Frame Exporter Card
+            item {
+                val estSizeMb = ((exportBitrateMbps.coerceIn(0.4f, 30f) * info.durationSeconds.coerceAtLeast(1L)) / 8f)
+                Surface(
+                    shape = RoundedCornerShape(20.dp),
+                    color = ObsidianSurface,
+                    border = BorderStroke(1.dp, ObsidianBorder),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(modifier = Modifier.padding(16.dp)) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Icon(Icons.Rounded.Tune, contentDescription = null, tint = ElectricCyan, modifier = Modifier.size(19.dp))
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text(
+                                text = stringResource(R.string.studio_bitrate_title),
+                                style = MaterialTheme.typography.titleMedium,
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
+                        }
+                        Spacer(modifier = Modifier.height(4.dp))
+                        Text(
+                            text = stringResource(R.string.studio_bitrate_desc),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        Spacer(modifier = Modifier.height(10.dp))
+                        LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            items(VideoQuality.entries) { quality ->
+                                val selected = exportQuality == quality
+                                Surface(
+                                    onClick = { exportQuality = quality },
+                                    shape = RoundedCornerShape(10.dp),
+                                    color = if (selected) ElectricCyan.copy(alpha = 0.2f) else ObsidianSurfaceVariant,
+                                    border = BorderStroke(1.dp, if (selected) ElectricCyan else ObsidianBorder),
+                                    modifier = Modifier.testTag("studio_enc_res_${quality.name.lowercase(Locale.US)}")
+                                ) {
+                                    Text(
+                                        text = if (quality == VideoQuality.AUTO) "Original" else quality.displayName,
+                                        style = MaterialTheme.typography.labelLarge,
+                                        color = if (selected) ElectricCyan else MaterialTheme.colorScheme.onSurface,
+                                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 12.dp)
+                                    )
+                                }
+                            }
+                        }
+                        Spacer(modifier = Modifier.height(10.dp))
+                        LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            items(encodePresets) { (mbps, label) ->
+                                val selected = kotlin.math.abs(exportBitrateMbps - mbps) < 0.05f
+                                Surface(
+                                    onClick = {
+                                        exportBitrateMbps = mbps
+                                        customBitrateInput = String.format(Locale.US, "%.1f", mbps)
+                                    },
+                                    shape = RoundedCornerShape(10.dp),
+                                    color = if (selected) StreamViolet.copy(alpha = 0.22f) else ObsidianSurfaceVariant,
+                                    border = BorderStroke(1.dp, if (selected) StreamViolet else ObsidianBorder),
+                                    modifier = Modifier.testTag("studio_enc_br_${label.lowercase(Locale.US)}")
+                                ) {
+                                    Text(
+                                        text = label,
+                                        style = MaterialTheme.typography.labelLarge,
+                                        color = if (selected) Color(0xFFE9D5FF) else MaterialTheme.colorScheme.onSurface,
+                                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 12.dp)
+                                    )
+                                }
+                            }
+                        }
+                        Spacer(modifier = Modifier.height(10.dp))
+                        OutlinedTextField(
+                            value = customBitrateInput,
+                            onValueChange = { raw ->
+                                val cleaned = raw.filter { it.isDigit() || it == '.' }
+                                customBitrateInput = cleaned
+                                cleaned.toFloatOrNull()?.let { parsed ->
+                                    if (parsed in 0.4f..30f) exportBitrateMbps = parsed
+                                }
+                            },
+                            label = { Text("Custom video bitrate (Mbps, e.g. 4.0)") },
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth().testTag("studio_custom_bitrate_input"),
+                            shape = RoundedCornerShape(12.dp)
+                        )
+                        Spacer(modifier = Modifier.height(6.dp))
+                        Text(
+                            text = "Estimated output: ~${String.format(Locale.US, "%.1f", estSizeMb)} MB (+ audio) • Hardware H.264",
+                            fontFamily = JetBrainsMonoFontFamily,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        Spacer(modifier = Modifier.height(10.dp))
+                        Button(
+                            onClick = { onExportWithBitrate(exportQuality, exportBitrateMbps) },
+                            enabled = !uiState.isStudioBusy && info.durationMs > 1000L,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 48.dp)
+                                .testTag("studio_compress_button"),
+                            shape = RoundedCornerShape(12.dp),
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = ElectricCyan,
+                                contentColor = Color(0xFF041A21)
+                            )
+                        ) {
+                            Icon(Icons.Rounded.Tune, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text(
+                                text = "Export ${if (exportQuality == VideoQuality.AUTO) "Original" else exportQuality.displayName} @ ${String.format(Locale.US, "%.1f", exportBitrateMbps)} Mbps",
+                                style = MaterialTheme.typography.labelLarge
+                            )
                         }
                     }
                 }

@@ -5,6 +5,7 @@ import androidx.datastore.core.DataStore
 import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
+import androidx.datastore.preferences.core.floatPreferencesKey
 import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
@@ -30,6 +31,8 @@ data class AppSettings(
     val lastYtDlpCheckMillis: Long = 0L,
     val disclaimerAccepted: Boolean = false,
     val keepScreenAwake: Boolean = false,
+    val preferredQuality: VideoQuality = VideoQuality.AUTO,
+    val targetBitrateMbps: Float = 0f,
     val adMobConfig: AdMobConfig = AdMobConfig()
 )
 
@@ -49,6 +52,8 @@ class SettingsRepository(private val context: Context) {
         val YTDLP_LAST_CHECK = longPreferencesKey("ytdlp_last_check")
         val DISCLAIMER_ACCEPTED = booleanPreferencesKey("disclaimer_accepted")
         val KEEP_SCREEN_AWAKE = booleanPreferencesKey("keep_screen_awake")
+        val PREFERRED_QUALITY = stringPreferencesKey("preferred_quality")
+        val TARGET_BITRATE_MBPS = floatPreferencesKey("target_bitrate_mbps")
 
         val ADS_ENABLED = booleanPreferencesKey("ads_enabled")
         val ADS_TEST_MODE = booleanPreferencesKey("ads_test_mode")
@@ -73,6 +78,8 @@ class SettingsRepository(private val context: Context) {
             lastYtDlpCheckMillis = prefs[Keys.YTDLP_LAST_CHECK] ?: 0L,
             disclaimerAccepted = prefs[Keys.DISCLAIMER_ACCEPTED] ?: false,
             keepScreenAwake = prefs[Keys.KEEP_SCREEN_AWAKE] ?: false,
+            preferredQuality = VideoQuality.entries.find { it.name == prefs[Keys.PREFERRED_QUALITY] } ?: VideoQuality.AUTO,
+            targetBitrateMbps = prefs[Keys.TARGET_BITRATE_MBPS] ?: 0f,
             adMobConfig = AdMobConfig(
                 enabled = prefs[Keys.ADS_ENABLED] ?: true,
                 testMode = prefs[Keys.ADS_TEST_MODE] ?: true,
@@ -128,6 +135,13 @@ class SettingsRepository(private val context: Context) {
 
     suspend fun setKeepScreenAwake(enabled: Boolean) {
         context.vodGrabDataStore.edit { it[Keys.KEEP_SCREEN_AWAKE] = enabled }
+    }
+
+    suspend fun setQualityAndBitrate(quality: VideoQuality, bitrateMbps: Float) {
+        context.vodGrabDataStore.edit {
+            it[Keys.PREFERRED_QUALITY] = quality.name
+            it[Keys.TARGET_BITRATE_MBPS] = bitrateMbps.coerceIn(0f, 30f)
+        }
     }
 
     suspend fun saveAdMobConfig(config: AdMobConfig) {

@@ -34,6 +34,14 @@ enum class YtDlpChannel(val displayName: String, val repoPath: String) {
     NIGHTLY("Nightly", "yt-dlp/yt-dlp-nightly-builds")
 }
 
+enum class VideoQuality(val displayName: String, val maxHeight: Int) {
+    AUTO("Auto", 0),
+    P1080("1080p", 1080),
+    P720("720p", 720),
+    P480("480p", 480),
+    P360("360p", 360)
+}
+
 data class MediaPreviewInfo(
     val sourceUrl: String,
     val title: String,

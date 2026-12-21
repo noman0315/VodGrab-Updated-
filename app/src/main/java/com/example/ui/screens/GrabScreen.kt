@@ -29,6 +29,7 @@ import androidx.compose.material.icons.rounded.Bolt
 import androidx.compose.material.icons.rounded.ContentPaste
 import androidx.compose.material.icons.rounded.ContentCut
 import androidx.compose.material.icons.rounded.Download
+import androidx.compose.material.icons.rounded.HighQuality
 import androidx.compose.material.icons.rounded.Link
 import androidx.compose.material.icons.rounded.Terminal
 import androidx.compose.material.icons.rounded.Visibility
@@ -48,6 +49,10 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -64,6 +69,7 @@ import androidx.compose.ui.unit.dp
 import com.example.R
 import com.example.data.AppSettings
 import com.example.data.CutMode
+import com.example.data.VideoQuality
 import com.example.ui.VodGrabUiState
 import com.example.ui.theme.ElectricCyan
 import com.example.ui.theme.ObsidianBorder
@@ -88,12 +94,21 @@ fun GrabScreen(
     onToggleInstantCleanup: (Boolean) -> Unit,
     onToggleKeepScreenAwake: (Boolean) -> Unit,
     onOpenEngine: () -> Unit,
+    onUpdateQualityBitrate: (VideoQuality, Float) -> Unit,
     onUpdateCut: (CutMode, Int, String, String, Int) -> Unit,
     modifier: Modifier = Modifier
 ) {
     val clipboard = LocalClipboardManager.current
     val sizePresets = listOf(25, 50, 100, 250, 500)
     val segmentPresets = listOf(30 to "30s", 60 to "1m", 300 to "5m", 900 to "15m", 1800 to "30m")
+    val bitratePresets = listOf(0f to "Auto", 8f to "8M", 6f to "6M", 4f to "4M", 2.5f to "2.5M", 1.5f to "1.5M")
+    var customBitrateText by remember(settings.targetBitrateMbps) {
+        mutableStateOf(
+            if (settings.targetBitrateMbps > 0f) {
+                String.format(java.util.Locale.US, "%.1f", settings.targetBitrateMbps)
+            } else ""
+        )
+    }
 
     LazyColumn(
         modifier = modifier.fillMaxSize(),
@@ -333,6 +348,125 @@ fun GrabScreen(
                             Text(stringResource(R.string.action_download), style = MaterialTheme.typography.labelLarge)
                         }
                     }
+                }
+            }
+        }
+
+        // Resolution & Bitrate Picker Card
+        item {
+            Surface(
+                shape = RoundedCornerShape(22.dp),
+                color = ObsidianSurface,
+                border = androidx.compose.foundation.BorderStroke(1.dp, ObsidianBorder),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(modifier = Modifier.padding(16.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Icon(
+                            imageVector = Icons.Rounded.HighQuality,
+                            contentDescription = null,
+                            tint = ElectricCyan,
+                            modifier = Modifier.size(20.dp)
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text(
+                            text = stringResource(R.string.quality_section_title),
+                            style = MaterialTheme.typography.titleMedium,
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                    }
+                    Spacer(modifier = Modifier.height(10.dp))
+                    Text(
+                        text = stringResource(R.string.quality_resolution_label),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Spacer(modifier = Modifier.height(6.dp))
+                    LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        items(VideoQuality.entries) { quality ->
+                            val selected = settings.preferredQuality == quality
+                            Surface(
+                                onClick = { onUpdateQualityBitrate(quality, settings.targetBitrateMbps) },
+                                shape = RoundedCornerShape(10.dp),
+                                color = if (selected) ElectricCyan.copy(alpha = 0.2f) else ObsidianSurfaceVariant,
+                                border = androidx.compose.foundation.BorderStroke(
+                                    1.dp,
+                                    if (selected) ElectricCyan else ObsidianBorder
+                                ),
+                                modifier = Modifier.testTag("quality_chip_${quality.name.lowercase()}")
+                            ) {
+                                Text(
+                                    text = quality.displayName,
+                                    style = MaterialTheme.typography.labelLarge,
+                                    color = if (selected) ElectricCyan else MaterialTheme.colorScheme.onSurface,
+                                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp)
+                                )
+                            }
+                        }
+                    }
+
+                    Spacer(modifier = Modifier.height(12.dp))
+                    Text(
+                        text = stringResource(R.string.quality_bitrate_label),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Spacer(modifier = Modifier.height(6.dp))
+                    LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        items(bitratePresets) { (mbps, label) ->
+                            val selected = kotlin.math.abs(settings.targetBitrateMbps - mbps) < 0.05f
+                            Surface(
+                                onClick = {
+                                    customBitrateText = if (mbps > 0f) String.format(java.util.Locale.US, "%.1f", mbps) else ""
+                                    onUpdateQualityBitrate(settings.preferredQuality, mbps)
+                                },
+                                shape = RoundedCornerShape(10.dp),
+                                color = if (selected) StreamViolet.copy(alpha = 0.22f) else ObsidianSurfaceVariant,
+                                border = androidx.compose.foundation.BorderStroke(
+                                    1.dp,
+                                    if (selected) StreamViolet else ObsidianBorder
+                                ),
+                                modifier = Modifier.testTag("bitrate_chip_${label.lowercase()}")
+                            ) {
+                                Text(
+                                    text = label,
+                                    style = MaterialTheme.typography.labelLarge,
+                                    color = if (selected) Color(0xFFE9D5FF) else MaterialTheme.colorScheme.onSurface,
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 12.dp)
+                                )
+                            }
+                        }
+                    }
+                    Spacer(modifier = Modifier.height(10.dp))
+                    OutlinedTextField(
+                        value = customBitrateText,
+                        onValueChange = { raw ->
+                            val cleaned = raw.filter { it.isDigit() || it == '.' }
+                            customBitrateText = cleaned
+                            val parsed = cleaned.toFloatOrNull()
+                            if (parsed != null && parsed in 0.5f..30f) {
+                                onUpdateQualityBitrate(settings.preferredQuality, parsed)
+                            } else if (cleaned.isBlank()) {
+                                onUpdateQualityBitrate(settings.preferredQuality, 0f)
+                            }
+                        },
+                        label = { Text("Custom bitrate in Mbps (e.g. 4.0)") },
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                        singleLine = true,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("custom_bitrate_input"),
+                        shape = RoundedCornerShape(12.dp)
+                    )
+                    Spacer(modifier = Modifier.height(6.dp))
+                    val targetText = if (settings.targetBitrateMbps > 0f) {
+                        "${String.format(java.util.Locale.US, "%.1f", settings.targetBitrateMbps)} Mbps"
+                    } else "Auto bitrate"
+                    Text(
+                        text = "Prefers ${settings.preferredQuality.displayName} • $targetText. Need exact 1080p @ 4 Mbps? Re-encode inside the Studio tab.",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
                 }
             }
         }

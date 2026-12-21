@@ -238,6 +238,7 @@ class MainActivity : ComponentActivity() {
                             onToggleInstantCleanup = viewModel::toggleInstantCleanup,
                             onToggleKeepScreenAwake = viewModel::toggleKeepScreenAwake,
                             onOpenEngine = { viewModel.selectTab(MainTab.ENGINE) },
+                            onUpdateQualityBitrate = viewModel::updateQualityAndBitrate,
                             onUpdateCut = viewModel::updateCutSettings,
                             modifier = Modifier.padding(innerPadding)
                         )
@@ -250,6 +251,7 @@ class MainActivity : ComponentActivity() {
                             onExtractAudio = viewModel::extractStudioAudio,
                             onSaveCover = viewModel::exportStudioCover,
                             onSplitForSocial = viewModel::splitStudioForSocialPreset,
+                            onExportWithBitrate = viewModel::exportStudioWithBitrate,
                             calculatePlan = viewModel::calculateStudioSocialPlan,
                             modifier = Modifier.padding(innerPadding)
                         )

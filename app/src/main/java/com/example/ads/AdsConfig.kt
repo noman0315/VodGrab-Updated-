@@ -16,8 +16,8 @@ object AdsConfig {
         CUSTOM_LINK
     }
 
-    // Master switch
-    const val ENABLE_ADS: Boolean = true
+    // Master switch (temporarily turned off)
+    const val ENABLE_ADS: Boolean = false
 
     // Active ad network
     val ACTIVE_NETWORK: AdNetwork = AdNetwork.UNITY_ADS

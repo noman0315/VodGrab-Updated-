@@ -15,6 +15,7 @@ import com.example.data.DownloadStatus
 import com.example.data.MediaPreviewInfo
 import com.example.data.PlatformType
 import com.example.data.SettingsRepository
+import com.example.data.VideoQuality
 import com.example.data.VodGrabDatabase
 import com.example.data.YtDlpChannel
 import com.example.data.YtDlpReleaseInfo
@@ -25,6 +26,7 @@ import com.example.engine.SocialPreset
 import com.example.engine.StreamResolver
 import com.example.engine.VideoMediaInfo
 import com.example.engine.VideoStudioEngine
+import com.example.engine.VideoTranscoder
 import com.example.engine.YtDlpUpdateService
 import com.example.service.DownloadForegroundService
 import com.example.util.Formatters
@@ -86,6 +88,7 @@ class VodGrabViewModel(application: Application) : AndroidViewModel(application)
     private val resolver = StreamResolver()
     private val downloadEngine = ChunkedDownloadEngine(application)
     private val studioEngine = VideoStudioEngine(application)
+    private val transcoder = VideoTranscoder(application)
     private val ytDlpService = YtDlpUpdateService()
 
     private val _uiState = MutableStateFlow(VodGrabUiState())
@@ -314,7 +317,7 @@ class VodGrabViewModel(application: Application) : AndroidViewModel(application)
 
     private fun enqueueAndRun(info: MediaPreviewInfo) {
         val currentSettings = settings.value
-        val cutSummary = when (currentSettings.defaultCutMode) {
+        val cutSummaryBase = when (currentSettings.defaultCutMode) {
             CutMode.NONE -> "Full video"
             CutMode.SIZE -> "Split every ${currentSettings.maxPartSizeMb} MB"
             CutMode.TIME -> {
@@ -322,6 +325,16 @@ class VodGrabViewModel(application: Application) : AndroidViewModel(application)
                 "${currentSettings.timeStartText} → ${currentSettings.timeEndText} • Split ${mins}m"
             }
         }
+        val qualityHint = buildString {
+            if (currentSettings.preferredQuality != VideoQuality.AUTO) {
+                append(currentSettings.preferredQuality.displayName)
+            }
+            if (currentSettings.targetBitrateMbps > 0f) {
+                if (isNotEmpty()) append(" ")
+                append(String.format(java.util.Locale.US, "%.1f Mbps", currentSettings.targetBitrateMbps))
+            }
+        }
+        val cutSummary = if (qualityHint.isNotBlank()) "$qualityHint • $cutSummaryBase" else cutSummaryBase
 
         val initialRecord = DownloadRecord(
             sourceUrl = info.sourceUrl,
@@ -364,6 +377,7 @@ class VodGrabViewModel(application: Application) : AndroidViewModel(application)
                 var latest = savedRecord
                 pausedJobIds[id] = false
                 val result = downloadEngine.downloadWithSplitting(
+                    jobId = id,
                     downloadUrl = directStream,
                     title = info.title,
                     cutMode = currentSettings.defaultCutMode,
@@ -373,6 +387,9 @@ class VodGrabViewModel(application: Application) : AndroidViewModel(application)
                     segmentDurationSeconds = currentSettings.segmentDurationSeconds,
                     durationSeconds = info.durationSeconds,
                     instantTempCleanup = currentSettings.instantTempCleanup,
+                    preferredQuality = currentSettings.preferredQuality,
+                    targetBitrateMbps = currentSettings.targetBitrateMbps,
+                    resumeExisting = false,
                     isPaused = { pausedJobIds[id] == true },
                     onPartSaved = { savedPart ->
                         convertedDao.insert(
@@ -389,6 +406,13 @@ class VodGrabViewModel(application: Application) : AndroidViewModel(application)
                         )
                     }
                 ) { update ->
+                    val updatedSummary = if (!update.resolvedQualityLabel.isNullOrBlank() &&
+                        !latest.cutSpecSummary.contains(update.resolvedQualityLabel)
+                    ) {
+                        "${update.resolvedQualityLabel} • $cutSummaryBase"
+                    } else {
+                        latest.cutSpecSummary
+                    }
                     latest = latest.copy(
                         statusName = update.status.name,
                         progress = update.progress,
@@ -400,6 +424,7 @@ class VodGrabViewModel(application: Application) : AndroidViewModel(application)
                         etaSeconds = update.etaSeconds,
                         tempReclaimedBytes = update.tempReclaimedBytes,
                         lastPartPath = update.lastPartPath,
+                        cutSpecSummary = updatedSummary,
                         updatedAt = System.currentTimeMillis()
                     )
                     dao.update(latest)
@@ -443,103 +468,114 @@ class VodGrabViewModel(application: Application) : AndroidViewModel(application)
         activeJobs[record.id]?.cancel()
         activeJobs.remove(record.id)
         viewModelScope.launch {
+            val pct = (record.progress * 100f).toInt().coerceIn(0, 99)
+            val hasCheckpoint = record.savedBytes > 0L && record.progress > 0f
             dao.update(
                 record.copy(
                     statusName = DownloadStatus.RESOLVING.name,
-                    progress = 0f,
                     errorMessage = null,
                     updatedAt = System.currentTimeMillis()
                 )
             )
-            emitMessage("Reloading download — reconnecting to stream...")
-            val resolved = resolver.resolvePreview(record.sourceUrl).getOrElse {
-                MediaPreviewInfo(
-                    sourceUrl = record.sourceUrl,
-                    title = record.title,
-                    channel = record.channel,
-                    platform = record.platform,
-                    durationSeconds = record.durationSeconds,
-                    estimatedSizeBytes = 0L,
-                    resolution = "Auto",
-                    thumbnailUrl = record.thumbnailUrl,
-                    streamUrl = record.streamUrl
-                )
-            }
-            val directStream = resolved.streamUrl
-            if (directStream.isNullOrBlank()) {
+            emitMessage(
+                if (hasCheckpoint) "Resuming download from $pct%…" else "Reconnecting to stream…"
+            )
+
+            val currentSettings = settings.value
+            val cachedStream = record.streamUrl?.takeIf { it.isNotBlank() }
+            val initialStream = cachedStream ?: resolver.resolvePreview(record.sourceUrl).getOrNull()?.streamUrl
+            if (initialStream.isNullOrBlank()) {
                 dao.update(
                     record.copy(
                         statusName = DownloadStatus.FAILED.name,
-                        errorMessage = "Connection failed or stream unavailable. Tap Reload to try again.",
+                        errorMessage = "Connection failed or stream unavailable. Tap Resume to try again.",
                         updatedAt = System.currentTimeMillis()
                     )
                 )
                 return@launch
             }
-            val currentSettings = settings.value
-            val updatedRecord = record.copy(
-                streamUrl = directStream,
-                statusName = DownloadStatus.DOWNLOADING.name,
-                progress = 0f,
-                errorMessage = null,
-                updatedAt = System.currentTimeMillis()
-            )
-            dao.update(updatedRecord)
+
             val job = launch {
-                var latest = updatedRecord
+                var latest = record.copy(
+                    streamUrl = initialStream,
+                    statusName = DownloadStatus.DOWNLOADING.name,
+                    errorMessage = null,
+                    updatedAt = System.currentTimeMillis()
+                )
+                dao.update(latest)
                 pausedJobIds[record.id] = false
-                val result = downloadEngine.downloadWithSplitting(
-                    downloadUrl = directStream,
-                    title = resolved.title.ifBlank { record.title },
-                    cutMode = currentSettings.defaultCutMode,
-                    maxPartSizeMb = currentSettings.maxPartSizeMb,
-                    timeStartText = currentSettings.timeStartText,
-                    timeEndText = currentSettings.timeEndText,
-                    segmentDurationSeconds = currentSettings.segmentDurationSeconds,
-                    durationSeconds = resolved.durationSeconds.takeIf { it > 0 } ?: record.durationSeconds,
-                    instantTempCleanup = currentSettings.instantTempCleanup,
-                    isPaused = { pausedJobIds[record.id] == true },
-                    onPartSaved = { savedPart ->
-                        convertedDao.insert(
-                            ConvertedVideo(
-                                fileName = savedPart.fileName,
-                                locationPath = savedPart.locationPath,
-                                contentUri = savedPart.contentUri,
-                                formatLabel = savedPart.formatLabel,
-                                sizeBytes = savedPart.sizeBytes,
-                                platformName = record.platform.name,
-                                sourceTitle = resolved.title.ifBlank { record.title },
-                                partNumber = savedPart.partNumber
+
+                suspend fun runResumeAttempt(streamUrl: String): Result<com.example.engine.DownloadProgressUpdate> {
+                    return downloadEngine.downloadWithSplitting(
+                        jobId = record.id,
+                        downloadUrl = streamUrl,
+                        title = record.title,
+                        cutMode = currentSettings.defaultCutMode,
+                        maxPartSizeMb = currentSettings.maxPartSizeMb,
+                        timeStartText = currentSettings.timeStartText,
+                        timeEndText = currentSettings.timeEndText,
+                        segmentDurationSeconds = currentSettings.segmentDurationSeconds,
+                        durationSeconds = record.durationSeconds,
+                        instantTempCleanup = currentSettings.instantTempCleanup,
+                        preferredQuality = currentSettings.preferredQuality,
+                        targetBitrateMbps = currentSettings.targetBitrateMbps,
+                        resumeExisting = true,
+                        isPaused = { pausedJobIds[record.id] == true },
+                        onPartSaved = { savedPart ->
+                            convertedDao.insert(
+                                ConvertedVideo(
+                                    fileName = savedPart.fileName,
+                                    locationPath = savedPart.locationPath,
+                                    contentUri = savedPart.contentUri,
+                                    formatLabel = savedPart.formatLabel,
+                                    sizeBytes = savedPart.sizeBytes,
+                                    platformName = record.platform.name,
+                                    sourceTitle = record.title,
+                                    partNumber = savedPart.partNumber
+                                )
                             )
+                        }
+                    ) { update ->
+                        latest = latest.copy(
+                            statusName = update.status.name,
+                            progress = update.progress,
+                            partsCompleted = update.partsCompleted,
+                            partsTotal = update.partsTotal,
+                            savedBytes = update.savedBytes,
+                            estimatedTotalBytes = update.estimatedTotalBytes,
+                            speedBytesPerSec = update.speedBytesPerSec,
+                            etaSeconds = update.etaSeconds,
+                            tempReclaimedBytes = update.tempReclaimedBytes,
+                            lastPartPath = update.lastPartPath,
+                            updatedAt = System.currentTimeMillis()
                         )
+                        dao.update(latest)
                     }
-                ) { update ->
-                    latest = latest.copy(
-                        statusName = update.status.name,
-                        progress = update.progress,
-                        partsCompleted = update.partsCompleted,
-                        partsTotal = update.partsTotal,
-                        savedBytes = update.savedBytes,
-                        estimatedTotalBytes = update.estimatedTotalBytes,
-                        speedBytesPerSec = update.speedBytesPerSec,
-                        etaSeconds = update.etaSeconds,
-                        tempReclaimedBytes = update.tempReclaimedBytes,
-                        lastPartPath = update.lastPartPath,
-                        updatedAt = System.currentTimeMillis()
-                    )
-                    dao.update(latest)
                 }
+
+                var result = runResumeAttempt(initialStream)
+                // If signed CDN URL expired (401/403/404/410), refresh stream URL and keep resuming checkpoint!
+                val ex = result.exceptionOrNull()
+                if (ex is ChunkedDownloadEngine.NonRetryableHttpException) {
+                    val freshUrl = resolver.resolvePreview(record.sourceUrl).getOrNull()?.streamUrl
+                    if (!freshUrl.isNullOrBlank() && freshUrl != initialStream) {
+                        latest = latest.copy(streamUrl = freshUrl, updatedAt = System.currentTimeMillis())
+                        dao.update(latest)
+                        result = runResumeAttempt(freshUrl)
+                    }
+                }
+
                 result.onSuccess { done ->
                     refreshTempCacheSize()
                     emitMessage(
-                        "Reloaded & converted ${done.partsCompleted} MP4 part(s) • Freed ${Formatters.formatBytes(done.tempReclaimedBytes)} temp."
+                        "Resumed & converted ${done.partsCompleted} MP4 part(s) • Freed ${Formatters.formatBytes(done.tempReclaimedBytes)} temp."
                     )
                 }.onFailure { err ->
                     if (err is kotlinx.coroutines.CancellationException) {
-                        dao.update(latest.copy(statusName = DownloadStatus.CANCELLED.name, errorMessage = "Cancelled by user.", updatedAt = System.currentTimeMillis()))
+                        dao.update(latest.copy(statusName = DownloadStatus.CANCELLED.name, errorMessage = "Paused/cancelled — tap Resume to continue.", updatedAt = System.currentTimeMillis()))
                     } else {
-                        dao.update(latest.copy(statusName = DownloadStatus.FAILED.name, errorMessage = err.message ?: "Connection lost. Tap Reload to retry.", updatedAt = System.currentTimeMillis()))
-                        emitMessage(err.message ?: "Download failed. Tap Reload to retry.")
+                        dao.update(latest.copy(statusName = DownloadStatus.FAILED.name, errorMessage = err.message ?: "Connection lost — checkpoint saved. Tap Resume to continue.", updatedAt = System.currentTimeMillis()))
+                        emitMessage("Network glitch — progress saved. Tap Resume to continue.")
                     }
                     refreshTempCacheSize()
                 }
@@ -573,12 +609,12 @@ class VodGrabViewModel(application: Application) : AndroidViewModel(application)
             dao.update(
                 record.copy(
                     statusName = DownloadStatus.CANCELLED.name,
+                    errorMessage = if (record.savedBytes > 0L) "Stopped — checkpoint saved. Tap Resume to continue." else "Cancelled by user.",
                     updatedAt = System.currentTimeMillis()
                 )
             )
-            downloadEngine.purgeTempCache()
             refreshTempCacheSize()
-            emitMessage("Download cancelled.")
+            emitMessage("Download stopped. Checkpoint saved for resume.")
         }
     }
 
@@ -586,8 +622,10 @@ class VodGrabViewModel(application: Application) : AndroidViewModel(application)
         pausedJobIds.remove(record.id)
         activeJobs[record.id]?.cancel()
         activeJobs.remove(record.id)
+        downloadEngine.clearJobCheckpoint(record.id)
         viewModelScope.launch {
             dao.deleteById(record.id)
+            refreshTempCacheSize()
         }
     }
 
@@ -636,6 +674,10 @@ class VodGrabViewModel(application: Application) : AndroidViewModel(application)
 
     fun toggleKeepScreenAwake(enabled: Boolean) {
         viewModelScope.launch { settingsRepo.setKeepScreenAwake(enabled) }
+    }
+
+    fun updateQualityAndBitrate(quality: VideoQuality, bitrateMbps: Float) {
+        viewModelScope.launch { settingsRepo.setQualityAndBitrate(quality, bitrateMbps) }
     }
 
     fun updateCutSettings(
@@ -1053,6 +1095,48 @@ class VodGrabViewModel(application: Application) : AndroidViewModel(application)
                     it.copy(
                         isStudioBusy = false,
                         studioError = err.message ?: "Failed to split video."
+                    )
+                }
+            }
+        }
+    }
+
+    fun exportStudioWithBitrate(targetQuality: VideoQuality, targetBitrateMbps: Float) {
+        val info = _uiState.value.studioInfo ?: return
+        if (_uiState.value.isStudioBusy) return
+        val qLabel = if (targetQuality == VideoQuality.AUTO) info.resolutionLabel else targetQuality.displayName
+        val bLabel = String.format(java.util.Locale.US, "%.1f Mbps", targetBitrateMbps)
+        viewModelScope.launch {
+            _uiState.update {
+                it.copy(
+                    isStudioBusy = true,
+                    studioProgress = 0f,
+                    studioStatusText = "Re-encoding to $qLabel @ $bLabel…",
+                    studioError = null
+                )
+            }
+            transcoder.transcodeVideo(
+                sourceUri = info.uri,
+                title = info.displayName,
+                targetQuality = targetQuality,
+                targetBitrateMbps = targetBitrateMbps,
+                onProgress = { p -> _uiState.update { it.copy(studioProgress = p) } }
+            ).onSuccess { saved ->
+                recordStudioExport(saved, info.displayName)
+                _uiState.update {
+                    it.copy(
+                        isStudioBusy = false,
+                        studioProgress = 1f,
+                        studioLastSaved = saved,
+                        studioLastSavedCount = 1
+                    )
+                }
+                emitMessage("Exported $qLabel @ $bLabel to ${saved.locationPath}")
+            }.onFailure { err ->
+                _uiState.update {
+                    it.copy(
+                        isStudioBusy = false,
+                        studioError = err.message ?: "Failed to re-encode video on this device."
                     )
                 }
             }
