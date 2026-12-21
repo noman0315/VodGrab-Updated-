@@ -29,6 +29,7 @@ data class AppSettings(
     val installedYtDlpVersion: String = "2025.03.31",
     val lastYtDlpCheckMillis: Long = 0L,
     val disclaimerAccepted: Boolean = false,
+    val keepScreenAwake: Boolean = false,
     val adMobConfig: AdMobConfig = AdMobConfig()
 )
 
@@ -47,6 +48,7 @@ class SettingsRepository(private val context: Context) {
         val YTDLP_VERSION = stringPreferencesKey("ytdlp_version")
         val YTDLP_LAST_CHECK = longPreferencesKey("ytdlp_last_check")
         val DISCLAIMER_ACCEPTED = booleanPreferencesKey("disclaimer_accepted")
+        val KEEP_SCREEN_AWAKE = booleanPreferencesKey("keep_screen_awake")
 
         val ADS_ENABLED = booleanPreferencesKey("ads_enabled")
         val ADS_TEST_MODE = booleanPreferencesKey("ads_test_mode")
@@ -70,6 +72,7 @@ class SettingsRepository(private val context: Context) {
             installedYtDlpVersion = prefs[Keys.YTDLP_VERSION] ?: "2025.03.31",
             lastYtDlpCheckMillis = prefs[Keys.YTDLP_LAST_CHECK] ?: 0L,
             disclaimerAccepted = prefs[Keys.DISCLAIMER_ACCEPTED] ?: false,
+            keepScreenAwake = prefs[Keys.KEEP_SCREEN_AWAKE] ?: false,
             adMobConfig = AdMobConfig(
                 enabled = prefs[Keys.ADS_ENABLED] ?: true,
                 testMode = prefs[Keys.ADS_TEST_MODE] ?: true,
@@ -121,6 +124,10 @@ class SettingsRepository(private val context: Context) {
 
     suspend fun setDisclaimerAccepted(accepted: Boolean) {
         context.vodGrabDataStore.edit { it[Keys.DISCLAIMER_ACCEPTED] = accepted }
+    }
+
+    suspend fun setKeepScreenAwake(enabled: Boolean) {
+        context.vodGrabDataStore.edit { it[Keys.KEEP_SCREEN_AWAKE] = enabled }
     }
 
     suspend fun saveAdMobConfig(config: AdMobConfig) {

@@ -20,6 +20,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.FolderOpen
@@ -63,6 +64,7 @@ import com.example.util.Formatters
 fun FilesScreen(
     files: List<ConvertedVideo>,
     onPreviewFile: (ConvertedVideo) -> Unit,
+    onOpenInStudio: (ConvertedVideo) -> Unit,
     onDeleteFile: (ConvertedVideo) -> Unit,
     onClearAll: () -> Unit,
     onPathCopied: (String) -> Unit,
@@ -187,14 +189,21 @@ fun FilesScreen(
             ConvertedVideoCard(
                 video = file,
                 onPreview = { onPreviewFile(file) },
+                onOpenInStudio = { onOpenInStudio(file) },
                 onCopyPath = {
                     clipboard.setText(AnnotatedString(file.locationPath))
                     onPathCopied(file.locationPath)
                 },
                 onShare = {
                     runCatching {
+                        val shareMime = when (file.formatLabel.uppercase()) {
+                            "MP4" -> "video/mp4"
+                            "M4A" -> "audio/mp4"
+                            "JPG", "JPEG" -> "image/jpeg"
+                            else -> "video/*"
+                        }
                         val shareIntent = Intent(Intent.ACTION_SEND).apply {
-                            type = if (file.formatLabel == "MP4") "video/mp4" else "video/*"
+                            type = shareMime
                             putExtra(Intent.EXTRA_STREAM, Uri.parse(file.contentUri))
                             addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
                         }
@@ -211,6 +220,7 @@ fun FilesScreen(
 private fun ConvertedVideoCard(
     video: ConvertedVideo,
     onPreview: () -> Unit,
+    onOpenInStudio: () -> Unit,
     onCopyPath: () -> Unit,
     onShare: () -> Unit,
     onDelete: () -> Unit
@@ -319,13 +329,14 @@ private fun ConvertedVideoCard(
 
             Row(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
             ) {
                 Button(
                     onClick = onPreview,
                     modifier = Modifier
                         .weight(1f)
-                        .height(40.dp),
+                        .height(48.dp),
+                    contentPadding = PaddingValues(horizontal = 8.dp),
                     shape = RoundedCornerShape(10.dp),
                     colors = ButtonDefaults.buttonColors(
                         containerColor = ElectricCyan,
@@ -333,20 +344,37 @@ private fun ConvertedVideoCard(
                     )
                 ) {
                     Icon(Icons.Rounded.PlayArrow, contentDescription = null, modifier = Modifier.size(16.dp))
-                    Spacer(modifier = Modifier.width(6.dp))
-                    Text("Play MP4", style = MaterialTheme.typography.labelLarge)
+                    Spacer(modifier = Modifier.width(4.dp))
+                    Text("Play", style = MaterialTheme.typography.labelMedium, maxLines = 1)
+                }
+                if (video.formatLabel.equals("MP4", ignoreCase = true)) {
+                    OutlinedButton(
+                        onClick = onOpenInStudio,
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(48.dp)
+                            .testTag("open_file_in_studio_${video.id}"),
+                        contentPadding = PaddingValues(horizontal = 8.dp),
+                        shape = RoundedCornerShape(10.dp),
+                        border = androidx.compose.foundation.BorderStroke(1.dp, ElectricCyan.copy(alpha = 0.55f))
+                    ) {
+                        Icon(Icons.Rounded.AutoAwesome, contentDescription = null, modifier = Modifier.size(15.dp), tint = ElectricCyan)
+                        Spacer(modifier = Modifier.width(4.dp))
+                        Text(stringResource(R.string.studio_open_button), style = MaterialTheme.typography.labelMedium, color = ElectricCyan, maxLines = 1)
+                    }
                 }
                 OutlinedButton(
                     onClick = onShare,
                     modifier = Modifier
                         .weight(1f)
-                        .height(40.dp),
+                        .height(48.dp),
+                    contentPadding = PaddingValues(horizontal = 8.dp),
                     shape = RoundedCornerShape(10.dp),
                     border = androidx.compose.foundation.BorderStroke(1.dp, ObsidianBorder)
                 ) {
-                    Icon(Icons.Rounded.Share, contentDescription = null, modifier = Modifier.size(16.dp))
-                    Spacer(modifier = Modifier.width(6.dp))
-                    Text("Share", style = MaterialTheme.typography.labelLarge)
+                    Icon(Icons.Rounded.Share, contentDescription = null, modifier = Modifier.size(15.dp))
+                    Spacer(modifier = Modifier.width(4.dp))
+                    Text("Share", style = MaterialTheme.typography.labelMedium, maxLines = 1)
                 }
             }
         }

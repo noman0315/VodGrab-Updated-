@@ -5,6 +5,7 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Build
 import android.os.Bundle
+import android.view.WindowManager
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -18,15 +19,15 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.AutoAwesome
 import androidx.compose.material.icons.outlined.Download
 import androidx.compose.material.icons.outlined.MovieCreation
 import androidx.compose.material.icons.outlined.Queue
-import androidx.compose.material.icons.outlined.Terminal
 import androidx.compose.material.icons.outlined.VideoLibrary
+import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.MovieCreation
 import androidx.compose.material.icons.rounded.Queue
-import androidx.compose.material.icons.rounded.Terminal
 import androidx.compose.material.icons.rounded.VideoLibrary
 import androidx.compose.material3.Badge
 import androidx.compose.material3.BadgedBox
@@ -59,6 +60,7 @@ import com.example.ui.screens.EngineScreen
 import com.example.ui.screens.FilesScreen
 import com.example.ui.screens.GrabScreen
 import com.example.ui.screens.QueueScreen
+import com.example.ui.screens.StudioScreen
 import com.example.ui.theme.ElectricCyan
 import com.example.ui.theme.ObsidianBg
 import com.example.ui.theme.ObsidianSurface
@@ -132,6 +134,15 @@ class MainActivity : ComponentActivity() {
                     }
                 }
 
+                val shouldKeepAwake = settings.keepScreenAwake && activeCount > 0
+                LaunchedEffect(shouldKeepAwake) {
+                    if (shouldKeepAwake) {
+                        window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+                    } else {
+                        window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+                    }
+                }
+
                 Scaffold(
                     modifier = Modifier.fillMaxSize(),
                     containerColor = ObsidianBg,
@@ -145,10 +156,10 @@ class MainActivity : ComponentActivity() {
                             ) {
                             val navItems = listOf(
                                 Triple(MainTab.GRAB, stringResource(R.string.nav_grab), Icons.Rounded.Download to Icons.Outlined.Download),
-                                Triple(MainTab.CLIPS, stringResource(R.string.nav_clips), Icons.Rounded.MovieCreation to Icons.Outlined.MovieCreation),
+                                Triple(MainTab.STUDIO, stringResource(R.string.nav_studio), Icons.Rounded.AutoAwesome to Icons.Outlined.AutoAwesome),
                                 Triple(MainTab.QUEUE, stringResource(R.string.nav_queue), Icons.Rounded.Queue to Icons.Outlined.Queue),
                                 Triple(MainTab.FILES, stringResource(R.string.nav_files), Icons.Rounded.VideoLibrary to Icons.Outlined.VideoLibrary),
-                                Triple(MainTab.ENGINE, stringResource(R.string.nav_engine), Icons.Rounded.Terminal to Icons.Outlined.Terminal)
+                                Triple(MainTab.CLIPS, stringResource(R.string.nav_clips), Icons.Rounded.MovieCreation to Icons.Outlined.MovieCreation)
                             )
                             navItems.forEach { (tab, label, icons) ->
                                 val selected = uiState.selectedTab == tab
@@ -221,7 +232,21 @@ class MainActivity : ComponentActivity() {
                             onDownloadClick = viewModel::startDownloadFromCurrentUrl,
                             onToggleAutoDownload = viewModel::toggleAutoDownload,
                             onToggleInstantCleanup = viewModel::toggleInstantCleanup,
+                            onToggleKeepScreenAwake = viewModel::toggleKeepScreenAwake,
+                            onOpenEngine = { viewModel.selectTab(MainTab.ENGINE) },
                             onUpdateCut = viewModel::updateCutSettings,
+                            modifier = Modifier.padding(innerPadding)
+                        )
+                        MainTab.STUDIO -> StudioScreen(
+                            uiState = uiState,
+                            onPickVideo = { uri -> viewModel.openInStudio(uri, switchTab = false) },
+                            onSelectPreset = viewModel::selectStudioPreset,
+                            onSeekPreviewFrame = viewModel::updateStudioFramePreview,
+                            onTrimVideo = viewModel::trimStudioVideo,
+                            onExtractAudio = viewModel::extractStudioAudio,
+                            onSaveCover = viewModel::exportStudioCover,
+                            onSplitForSocial = viewModel::splitStudioForSocialPreset,
+                            calculatePlan = viewModel::calculateStudioSocialPlan,
                             modifier = Modifier.padding(innerPadding)
                         )
                         MainTab.CLIPS -> ClipsScreen(
@@ -248,6 +273,7 @@ class MainActivity : ComponentActivity() {
                         MainTab.FILES -> FilesScreen(
                             files = convertedVideos,
                             onPreviewFile = viewModel::previewConvertedVideo,
+                            onOpenInStudio = viewModel::openConvertedInStudio,
                             onDeleteFile = viewModel::deleteConvertedVideo,
                             onClearAll = viewModel::clearAllConvertedVideos,
                             onPathCopied = viewModel::notifyPathCopied,

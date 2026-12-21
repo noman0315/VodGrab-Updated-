@@ -4,6 +4,7 @@
 
     <!-- Navigation -->
     <string name="nav_grab">Grab</string>
+    <string name="nav_studio">Studio</string>
     <string name="nav_clips">Clips</string>
     <string name="nav_queue">Queue</string>
     <string name="nav_files">Files</string>
@@ -29,6 +30,8 @@
     <string name="auto_download_desc">Immediately resolves and queues any valid link pasted or shared.</string>
     <string name="auto_clean_label">Instant temp cleanup</string>
     <string name="auto_clean_desc">Deletes each temporary part immediately after saving to keep storage free.</string>
+    <string name="keep_screen_awake_label">Keep screen awake while downloading</string>
+    <string name="keep_screen_awake_desc">Prevents your screen from turning off while active downloads are running.</string>
     <string name="stat_reclaimed">Temp Freed</string>
     <string name="stat_parts">Parts Saved</string>
     <string name="stat_active">Active Jobs</string>
@@ -95,4 +98,21 @@
     <string name="notif_action_stop">Stop</string>
     <string name="notif_default_title">ClipForge downloading…</string>
     <string name="notif_default_text">Keeping your download active in the background.</string>
+
+    <!-- Creator Video Studio -->
+    <string name="studio_title">Creator Studio</string>
+    <string name="studio_subtitle">Inspect, trim losslessly, pull audio or cover frames, and split videos for Discord, WhatsApp, Reels &amp; Shorts.</string>
+    <string name="studio_pick_video">Pick Video from Device</string>
+    <string name="studio_empty_title">Open any video to edit locally</string>
+    <string name="studio_empty_desc">Choose a video from your device using the Android Photo Picker, or tap Studio on any saved file in the Files tab. All edits run offline on your phone.</string>
+    <string name="studio_inspector_title">Media Inspector</string>
+    <string name="studio_trim_title">Lossless MP4 Trimmer</string>
+    <string name="studio_trim_action">Trim &amp; Save MP4</string>
+    <string name="studio_tools_title">Audio &amp; Cover Frame</string>
+    <string name="studio_extract_audio">Extract Audio (.m4a)</string>
+    <string name="studio_save_cover">Save Cover (.jpg)</string>
+    <string name="studio_social_title">Social Size Planner &amp; Splitter</string>
+    <string name="studio_social_desc">Auto-calculate exact parts or duration fit for popular platforms and export losslessly.</string>
+    <string name="studio_split_action">Split &amp; Save Parts</string>
+    <string name="studio_open_button">Studio</string>
 </resources>

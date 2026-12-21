@@ -26,8 +26,7 @@ object Formatters {
             trimmed.contains(".webm") ||
             trimmed.contains(".mkv") ||
             trimmed.contains("video") ||
-            trimmed.contains("clip") ||
-            trimmed.contains("youtu")
+            trimmed.contains("clip")
     }
 
     fun formatBytes(bytes: Long): String {

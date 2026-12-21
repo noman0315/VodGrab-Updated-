@@ -24,12 +24,22 @@ import com.unity3d.ads.UnityAds
 import com.unity3d.services.banners.BannerErrorInfo
 import com.unity3d.services.banners.BannerView
 import com.unity3d.services.banners.UnityBannerSize
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 
 object UnityAdsManager {
     private const val TAG = "ClipForgeAds"
 
     @Volatile
     private var isInitialized = false
+
+    @Volatile
+    private var isInitializing = false
+
+    private val _isInitializedFlow = MutableStateFlow(false)
+    val isInitializedFlow: StateFlow<Boolean> = _isInitializedFlow.asStateFlow()
 
     @Volatile
     private var isInterstitialLoaded = false
@@ -46,8 +56,9 @@ object UnityAdsManager {
         get() = AdsConfig.UNITY_TEST_MODE || BuildConfig.DEBUG
 
     fun initialize(context: Context) {
-        if (!isActive || isInitialized) return
+        if (!isActive || isInitialized || isInitializing) return
         val testMode = effectiveTestMode
+        isInitializing = true
         runCatching {
             UnityAds.initialize(
                 context.applicationContext,
@@ -55,8 +66,10 @@ object UnityAdsManager {
                 testMode,
                 object : IUnityAdsInitializationListener {
                     override fun onInitializationComplete() {
+                        isInitializing = false
                         isInitialized = true
-                        Log.d(TAG, "Unity Ads initialized (testMode=$testMode)")
+                        _isInitializedFlow.value = true
+                        Log.d(TAG, "Unity Ads initialized (testMode=$testMode, debug=${BuildConfig.DEBUG})")
                         loadInterstitial()
                     }
 
@@ -64,11 +77,13 @@ object UnityAdsManager {
                         error: UnityAds.UnityAdsInitializationError?,
                         message: String?
                     ) {
+                        isInitializing = false
                         Log.w(TAG, "Unity Ads init failed: $error — $message")
                     }
                 }
             )
         }.onFailure {
+            isInitializing = false
             Log.w(TAG, "Unity Ads initialize error: ${it.message}")
         }
     }
@@ -167,9 +182,12 @@ fun UnityBannerAdView(modifier: Modifier = Modifier) {
 
     val context = LocalContext.current
     val activity = context as? Activity ?: return
+    val sdkReady by UnityAdsManager.isInitializedFlow.collectAsStateWithLifecycle()
+    if (!sdkReady) return
+
     var bannerLoaded by remember { mutableStateOf(false) }
 
-    val bannerView = remember(activity) {
+    val bannerView = remember(activity, sdkReady) {
         BannerView(
             activity,
             AdsConfig.UNITY_BANNER_PLACEMENT,

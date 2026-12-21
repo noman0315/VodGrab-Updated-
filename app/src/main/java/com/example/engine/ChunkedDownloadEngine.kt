@@ -56,7 +56,8 @@ private data class HlsSegment(val url: String, val durationSeconds: Double)
 private data class HlsPlaylistState(
     val segments: List<HlsSegment>,
     val hasEndList: Boolean,
-    val targetDurationSec: Double
+    val targetDurationSec: Double,
+    val initMapUrl: String? = null
 )
 
 class ChunkedDownloadEngine(private val context: Context) {
@@ -106,7 +107,11 @@ class ChunkedDownloadEngine(private val context: Context) {
         onProgress: suspend (DownloadProgressUpdate) -> Unit
     ): Result<DownloadProgressUpdate> = withContext(Dispatchers.IO) {
         runCatching {
-            val isHls = downloadUrl.lowercase(Locale.US).contains(".m3u8")
+            val lowerUrl = downloadUrl.lowercase(Locale.US)
+            val isHls = lowerUrl.contains(".m3u8") ||
+                lowerUrl.contains("format=m3u8") ||
+                lowerUrl.contains("live-video.net/api/video/v1") ||
+                lowerUrl.contains("usher.ttvnw.net")
             if (isHls) {
                 downloadHlsWithSplitting(
                     playlistUrl = downloadUrl,
@@ -183,8 +188,23 @@ class ChunkedDownloadEngine(private val context: Context) {
     ): DownloadProgressUpdate {
         val safeName = Formatters.sanitizeFileName(title)
         val mediaPlaylistUrl = resolveBestMediaPlaylist(playlistUrl)
-        val initialPlaylist = fetchHlsPlaylistState(mediaPlaylistUrl)
-        require(initialPlaylist.segments.isNotEmpty()) { "No playable HLS video segments found in stream." }
+        var initialPlaylist = fetchHlsPlaylistState(mediaPlaylistUrl)
+        if (initialPlaylist.segments.isEmpty()) {
+            // One retry after short pause for live Kick/IVS edge playlists just starting up
+            delay(1_200L)
+            val retryUrl = resolveBestMediaPlaylist(mediaPlaylistUrl)
+            initialPlaylist = fetchHlsPlaylistState(retryUrl)
+        }
+        require(initialPlaylist.segments.isNotEmpty()) {
+            "No playable HLS video segments found. Stream may be offline, subscriber-only, or still starting."
+        }
+        val cachedInitMapBytes: ByteArray? = initialPlaylist.initMapUrl?.let { mapUrl ->
+            runCatching {
+                client.newCall(buildHlsRequest(mapUrl, noCache = false)).execute().use { resp ->
+                    if (resp.isSuccessful) resp.body?.bytes() else null
+                }
+            }.getOrNull()
+        }
 
         val isLiveStream = !initialPlaylist.hasEndList
         val maxPartBytes = maxPartSizeMb.coerceAtLeast(1) * 1024L * 1024L
@@ -223,9 +243,12 @@ class ChunkedDownloadEngine(private val context: Context) {
         var totalReclaimed = 0L
         var lastUriString: String? = null
         var partNumber = 1
-        var currentTempTs = newTempFile(safeName, partNumber, "ts")
+        var currentTempTs = newTempFile(safeName, partNumber, if (cachedInitMapBytes != null) "mp4" else "ts")
         var currentOut = FileOutputStream(currentTempTs)
-        var currentPartBytes = 0L
+        if (cachedInitMapBytes != null) {
+            currentOut.write(cachedInitMapBytes)
+        }
+        var currentPartBytes = cachedInitMapBytes?.size?.toLong() ?: 0L
         var currentPartDuration = 0.0
         var estimatedTotalParts = if (!isLiveStream && cutMode == CutMode.TIME && splitSeconds > 0.0) {
             val totalDur = initialTargetSegments.sumOf { it.durationSeconds }
@@ -314,10 +337,7 @@ class ChunkedDownloadEngine(private val context: Context) {
                     onProgress = onProgress
                 )
 
-                val segReq = Request.Builder()
-                    .url(segment.url)
-                    .header("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36")
-                    .build()
+                val segReq = buildHlsRequest(segment.url, noCache = false)
 
                 client.newCall(segReq).execute().use { resp ->
                     if (!resp.isSuccessful) {
@@ -417,9 +437,12 @@ class ChunkedDownloadEngine(private val context: Context) {
 
                     partNumber++
                     estimatedTotalParts = estimatedTotalParts.coerceAtLeast(partNumber)
-                    currentTempTs = newTempFile(safeName, partNumber, "ts")
+                    currentTempTs = newTempFile(safeName, partNumber, if (cachedInitMapBytes != null) "mp4" else "ts")
                     currentOut = FileOutputStream(currentTempTs)
-                    currentPartBytes = 0L
+                    if (cachedInitMapBytes != null) {
+                        currentOut.write(cachedInitMapBytes)
+                    }
+                    currentPartBytes = cachedInitMapBytes?.size?.toLong() ?: 0L
                     currentPartDuration = 0.0
                 }
             }
@@ -639,15 +662,58 @@ class ChunkedDownloadEngine(private val context: Context) {
         }
     }
 
-    private fun resolveBestMediaPlaylist(masterUrl: String): String {
-        val req = Request.Builder()
-            .url(masterUrl)
-            .header("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36")
-            .build()
-        val body = client.newCall(req).execute().use { resp ->
-            if (!resp.isSuccessful) error("Could not fetch HLS playlist (HTTP ${resp.code}).")
-            resp.body?.string().orEmpty()
+    private fun buildHlsRequest(url: String, noCache: Boolean): Request {
+        val lower = url.lowercase(Locale.US)
+        val builder = Request.Builder()
+            .url(url)
+            .header(
+                "User-Agent",
+                "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
+            )
+            .header("Accept", "*/*")
+            .header("Accept-Language", "en-US,en;q=0.9")
+
+        when {
+            lower.contains("kick.com") || lower.contains("live-video.net") || lower.contains("kickcdn") -> {
+                builder.header("Origin", "https://kick.com")
+                builder.header("Referer", "https://kick.com/")
+            }
+            lower.contains("ttvnw.net") || lower.contains("twitch.tv") -> {
+                builder.header("Origin", "https://www.twitch.tv")
+                builder.header("Referer", "https://www.twitch.tv/")
+            }
         }
+        if (noCache) {
+            builder.header("Cache-Control", "no-cache")
+            builder.header("Pragma", "no-cache")
+        }
+        return builder.build()
+    }
+
+    private suspend fun fetchPlaylistTextWithRetry(url: String, noCache: Boolean): String {
+        var lastError: Throwable? = null
+        for (attempt in 1..3) {
+            try {
+                val req = buildHlsRequest(url, noCache = noCache)
+                client.newCall(req).execute().use { resp ->
+                    if (!resp.isSuccessful) {
+                        error("Could not fetch HLS playlist (HTTP ${resp.code}).")
+                    }
+                    val text = resp.body?.string().orEmpty().removePrefix("\uFEFF")
+                    if (text.isBlank()) error("Empty HLS playlist returned.")
+                    return text
+                }
+            } catch (e: Throwable) {
+                lastError = e
+                if (attempt < 3) delay(450L * attempt)
+            }
+        }
+        throw (lastError ?: IllegalStateException("Could not fetch HLS playlist."))
+    }
+
+    private suspend fun resolveBestMediaPlaylist(masterUrl: String, depth: Int = 0): String {
+        if (depth >= 3) return masterUrl
+        val body = fetchPlaylistTextWithRetry(masterUrl, noCache = false)
         if (!body.contains("#EXT-X-STREAM-INF")) return masterUrl
 
         var bestBandwidth = -1L
@@ -664,29 +730,30 @@ class ChunkedDownloadEngine(private val context: Context) {
                 }
             }
         }
-        return bestUrl ?: masterUrl
+        val chosen = bestUrl ?: return masterUrl
+        return if (chosen != masterUrl) resolveBestMediaPlaylist(chosen, depth + 1) else chosen
     }
 
-    private fun fetchHlsPlaylistState(mediaPlaylistUrl: String): HlsPlaylistState {
-        val req = Request.Builder()
-            .url(mediaPlaylistUrl)
-            .header("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36")
-            .header("Cache-Control", "no-cache")
-            .build()
-        val body = client.newCall(req).execute().use { resp ->
-            if (!resp.isSuccessful) error("Could not fetch media segments (HTTP ${resp.code}).")
-            resp.body?.string().orEmpty()
-        }
+    private suspend fun fetchHlsPlaylistState(mediaPlaylistUrl: String): HlsPlaylistState {
+        val body = fetchPlaylistTextWithRetry(mediaPlaylistUrl, noCache = true)
         val segments = mutableListOf<HlsSegment>()
         var lastDuration = 4.0
         var targetDuration = 4.0
         var hasEndList = false
+        var initMapUrl: String? = null
+
         for (rawLine in body.lineSequence()) {
             val line = rawLine.trim()
             when {
                 line.startsWith("#EXT-X-ENDLIST") -> hasEndList = true
                 line.startsWith("#EXT-X-TARGETDURATION:") -> {
                     targetDuration = line.removePrefix("#EXT-X-TARGETDURATION:").trim().toDoubleOrNull() ?: 4.0
+                }
+                line.startsWith("#EXT-X-MAP:") -> {
+                    val uri = Regex("URI=\"([^\"]+)\"").find(line)?.groupValues?.getOrNull(1)
+                    if (!uri.isNullOrBlank()) {
+                        initMapUrl = resolveRelativeUrl(mediaPlaylistUrl, uri)
+                    }
                 }
                 line.startsWith("#EXTINF:") -> {
                     lastDuration = line.removePrefix("#EXTINF:")
@@ -707,7 +774,8 @@ class ChunkedDownloadEngine(private val context: Context) {
         return HlsPlaylistState(
             segments = segments,
             hasEndList = hasEndList,
-            targetDurationSec = targetDuration
+            targetDurationSec = targetDuration,
+            initMapUrl = initMapUrl
         )
     }
 

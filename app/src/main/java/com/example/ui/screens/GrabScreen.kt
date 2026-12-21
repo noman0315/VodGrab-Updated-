@@ -24,16 +24,21 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.AutoDelete
+import androidx.compose.material.icons.rounded.BedtimeOff
 import androidx.compose.material.icons.rounded.Bolt
 import androidx.compose.material.icons.rounded.ContentPaste
 import androidx.compose.material.icons.rounded.ContentCut
 import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.Link
+import androidx.compose.material.icons.rounded.Terminal
 import androidx.compose.material.icons.rounded.Visibility
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.Checkbox
+import androidx.compose.material3.CheckboxDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
@@ -81,6 +86,8 @@ fun GrabScreen(
     onDownloadClick: () -> Unit,
     onToggleAutoDownload: (Boolean) -> Unit,
     onToggleInstantCleanup: (Boolean) -> Unit,
+    onToggleKeepScreenAwake: (Boolean) -> Unit,
+    onOpenEngine: () -> Unit,
     onUpdateCut: (CutMode, Int, String, String, Int) -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -122,26 +129,58 @@ fun GrabScreen(
                 )
                 Column(modifier = Modifier.padding(20.dp)) {
                     Row(
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(50))
-                            .background(ElectricCyan.copy(alpha = 0.16f))
-                            .border(1.dp, ElectricCyan.copy(alpha = 0.4f), RoundedCornerShape(50))
-                            .padding(horizontal = 10.dp, vertical = 4.dp),
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Icon(
-                            imageVector = Icons.Rounded.AutoDelete,
-                            contentDescription = null,
-                            tint = ElectricCyan,
-                            modifier = Modifier.size(13.dp)
-                        )
-                        Spacer(modifier = Modifier.width(5.dp))
-                        Text(
-                            text = stringResource(R.string.hero_badge),
-                            style = MaterialTheme.typography.labelSmall,
-                            color = ElectricCyan,
-                            fontWeight = FontWeight.Bold
-                        )
+                        Row(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(50))
+                                .background(ElectricCyan.copy(alpha = 0.16f))
+                                .border(1.dp, ElectricCyan.copy(alpha = 0.4f), RoundedCornerShape(50))
+                                .padding(horizontal = 10.dp, vertical = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.AutoDelete,
+                                contentDescription = null,
+                                tint = ElectricCyan,
+                                modifier = Modifier.size(13.dp)
+                            )
+                            Spacer(modifier = Modifier.width(5.dp))
+                            Text(
+                                text = stringResource(R.string.hero_badge),
+                                style = MaterialTheme.typography.labelSmall,
+                                color = ElectricCyan,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
+                        Surface(
+                            onClick = onOpenEngine,
+                            shape = RoundedCornerShape(50),
+                            color = ObsidianSurfaceVariant.copy(alpha = 0.85f),
+                            border = androidx.compose.foundation.BorderStroke(1.dp, ObsidianBorder),
+                            modifier = Modifier.testTag("open_engine_button")
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 14.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Terminal,
+                                    contentDescription = stringResource(R.string.nav_engine),
+                                    tint = ElectricCyan,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                                Spacer(modifier = Modifier.width(5.dp))
+                                Text(
+                                    text = stringResource(R.string.nav_engine),
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = Color.White,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                            }
+                        }
                     }
                     Spacer(modifier = Modifier.height(10.dp))
                     Text(
@@ -559,6 +598,21 @@ fun GrabScreen(
                         onCheckedChange = onToggleInstantCleanup,
                         testTag = "instant_cleanup_switch"
                     )
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(1.dp)
+                            .background(ObsidianBorder)
+                    )
+                    CheckboxOptionRow(
+                        icon = Icons.Rounded.BedtimeOff,
+                        iconTint = StreamViolet,
+                        title = stringResource(R.string.keep_screen_awake_label),
+                        subtitle = stringResource(R.string.keep_screen_awake_desc),
+                        checked = settings.keepScreenAwake,
+                        onCheckedChange = onToggleKeepScreenAwake,
+                        testTag = "keep_screen_awake_checkbox"
+                    )
                 }
             }
         }
@@ -641,3 +695,55 @@ private fun ToggleRow(
         )
     }
 }
+
+@Composable
+private fun CheckboxOptionRow(
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    iconTint: Color,
+    title: String,
+    subtitle: String,
+    checked: Boolean,
+    onCheckedChange: (Boolean) -> Unit,
+    testTag: String
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable { onCheckedChange(!checked) },
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.SpaceBetween
+    ) {
+        Row(
+            modifier = Modifier
+                .weight(1f)
+                .padding(end = 8.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(38.dp)
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(iconTint.copy(alpha = 0.14f)),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(icon, contentDescription = null, tint = iconTint, modifier = Modifier.size(20.dp))
+            }
+            Spacer(modifier = Modifier.width(12.dp))
+            Column {
+                Text(title, style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.onSurface)
+                Text(subtitle, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+        }
+        Checkbox(
+            checked = checked,
+            onCheckedChange = onCheckedChange,
+            modifier = Modifier.testTag(testTag),
+            colors = CheckboxDefaults.colors(
+                checkedColor = iconTint,
+                checkmarkColor = Color.White,
+                uncheckedColor = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        )
+    }
+}
+

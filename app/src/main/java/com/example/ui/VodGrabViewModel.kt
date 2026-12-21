@@ -1,6 +1,8 @@
 package com.example.ui
 
 import android.app.Application
+import android.graphics.Bitmap
+import android.net.Uri
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.data.AdMobConfig
@@ -17,7 +19,12 @@ import com.example.data.VodGrabDatabase
 import com.example.data.YtDlpChannel
 import com.example.data.YtDlpReleaseInfo
 import com.example.engine.ChunkedDownloadEngine
+import com.example.engine.SavedPartInfo
+import com.example.engine.SocialPlanResult
+import com.example.engine.SocialPreset
 import com.example.engine.StreamResolver
+import com.example.engine.VideoMediaInfo
+import com.example.engine.VideoStudioEngine
 import com.example.engine.YtDlpUpdateService
 import com.example.service.DownloadForegroundService
 import com.example.util.Formatters
@@ -33,7 +40,7 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 
 enum class MainTab {
-    GRAB, CLIPS, QUEUE, FILES, ENGINE
+    GRAB, STUDIO, QUEUE, FILES, CLIPS, ENGINE
 }
 
 data class VodGrabUiState(
@@ -55,7 +62,20 @@ data class VodGrabUiState(
     // yt-dlp Engine Optimizer
     val isCheckingYtDlp: Boolean = false,
     val latestRelease: YtDlpReleaseInfo? = null,
-    val ytDlpError: String? = null
+    val ytDlpError: String? = null,
+
+    // Creator Video Studio
+    val studioUri: Uri? = null,
+    val studioInfo: VideoMediaInfo? = null,
+    val studioPreviewBitmap: Bitmap? = null,
+    val isStudioInspecting: Boolean = false,
+    val isStudioBusy: Boolean = false,
+    val studioProgress: Float = 0f,
+    val studioStatusText: String = "",
+    val studioError: String? = null,
+    val studioLastSaved: SavedPartInfo? = null,
+    val studioLastSavedCount: Int = 0,
+    val studioSelectedPreset: SocialPreset = SocialPreset.DISCORD_8
 )
 
 class VodGrabViewModel(application: Application) : AndroidViewModel(application) {
@@ -65,6 +85,7 @@ class VodGrabViewModel(application: Application) : AndroidViewModel(application)
     private val convertedDao = db.convertedVideoDao()
     private val resolver = StreamResolver()
     private val downloadEngine = ChunkedDownloadEngine(application)
+    private val studioEngine = VideoStudioEngine(application)
     private val ytDlpService = YtDlpUpdateService()
 
     private val _uiState = MutableStateFlow(VodGrabUiState())
@@ -613,6 +634,10 @@ class VodGrabViewModel(application: Application) : AndroidViewModel(application)
         viewModelScope.launch { settingsRepo.setInstantTempCleanup(enabled) }
     }
 
+    fun toggleKeepScreenAwake(enabled: Boolean) {
+        viewModelScope.launch { settingsRepo.setKeepScreenAwake(enabled) }
+    }
+
     fun updateCutSettings(
         mode: CutMode,
         maxPartSizeMb: Int,
@@ -805,6 +830,248 @@ class VodGrabViewModel(application: Application) : AndroidViewModel(application)
             DownloadForegroundService.stop(getApplication())
         }
         super.onCleared()
+    }
+
+    // Creator Video Studio
+    fun openInStudio(uri: Uri, switchTab: Boolean = true) {
+        if (switchTab) {
+            _uiState.update { it.copy(selectedTab = MainTab.STUDIO) }
+        }
+        viewModelScope.launch {
+            _uiState.update {
+                it.copy(
+                    studioUri = uri,
+                    isStudioInspecting = true,
+                    studioError = null,
+                    studioLastSaved = null,
+                    studioLastSavedCount = 0
+                )
+            }
+            studioEngine.inspectVideo(uri)
+                .onSuccess { info ->
+                    val initialTimeUs = (info.durationMs * 100L).coerceAtLeast(0L)
+                    val frame = studioEngine.extractFrame(uri, initialTimeUs)
+                    _uiState.update {
+                        it.copy(
+                            isStudioInspecting = false,
+                            studioInfo = info,
+                            studioPreviewBitmap = frame
+                        )
+                    }
+                }
+                .onFailure { err ->
+                    _uiState.update {
+                        it.copy(
+                            isStudioInspecting = false,
+                            studioInfo = null,
+                            studioPreviewBitmap = null,
+                            studioError = err.message ?: "Could not inspect this video file."
+                        )
+                    }
+                }
+        }
+    }
+
+    fun openConvertedInStudio(video: ConvertedVideo) {
+        runCatching { Uri.parse(video.contentUri) }
+            .onSuccess { uri -> openInStudio(uri, switchTab = true) }
+            .onFailure { emitMessage("Could not open this file in Studio.") }
+    }
+
+    fun selectStudioPreset(preset: SocialPreset) {
+        _uiState.update { it.copy(studioSelectedPreset = preset) }
+    }
+
+    fun calculateStudioSocialPlan(info: VideoMediaInfo, preset: SocialPreset): SocialPlanResult {
+        return studioEngine.calculateSocialPlan(info, preset)
+    }
+
+    fun updateStudioFramePreview(timeMs: Long) {
+        val uri = _uiState.value.studioUri ?: return
+        viewModelScope.launch {
+            val frame = studioEngine.extractFrame(uri, timeMs * 1000L)
+            if (frame != null) {
+                _uiState.update { it.copy(studioPreviewBitmap = frame) }
+            }
+        }
+    }
+
+    fun trimStudioVideo(startMs: Long, endMs: Long) {
+        val info = _uiState.value.studioInfo ?: return
+        if (_uiState.value.isStudioBusy) return
+        viewModelScope.launch {
+            _uiState.update {
+                it.copy(
+                    isStudioBusy = true,
+                    studioProgress = 0f,
+                    studioStatusText = "Trimming MP4 losslessly…",
+                    studioError = null
+                )
+            }
+            studioEngine.trimVideoLossless(
+                uri = info.uri,
+                title = info.displayName,
+                startMs = startMs,
+                endMs = endMs,
+                onProgress = { p -> _uiState.update { it.copy(studioProgress = p) } }
+            ).onSuccess { saved ->
+                recordStudioExport(saved, info.displayName)
+                _uiState.update {
+                    it.copy(
+                        isStudioBusy = false,
+                        studioProgress = 1f,
+                        studioLastSaved = saved,
+                        studioLastSavedCount = 1
+                    )
+                }
+                emitMessage("Trimmed MP4 saved to ${saved.locationPath}")
+            }.onFailure { err ->
+                _uiState.update {
+                    it.copy(
+                        isStudioBusy = false,
+                        studioError = err.message ?: "Failed to trim video."
+                    )
+                }
+            }
+        }
+    }
+
+    fun extractStudioAudio(startMs: Long, endMs: Long) {
+        val info = _uiState.value.studioInfo ?: return
+        if (_uiState.value.isStudioBusy) return
+        viewModelScope.launch {
+            _uiState.update {
+                it.copy(
+                    isStudioBusy = true,
+                    studioProgress = 0f,
+                    studioStatusText = "Extracting audio track (.m4a)…",
+                    studioError = null
+                )
+            }
+            studioEngine.extractAudioLossless(
+                uri = info.uri,
+                title = info.displayName,
+                startMs = startMs,
+                endMs = endMs,
+                onProgress = { p -> _uiState.update { it.copy(studioProgress = p) } }
+            ).onSuccess { saved ->
+                recordStudioExport(saved, info.displayName)
+                _uiState.update {
+                    it.copy(
+                        isStudioBusy = false,
+                        studioProgress = 1f,
+                        studioLastSaved = saved,
+                        studioLastSavedCount = 1
+                    )
+                }
+                emitMessage("Audio saved to ${saved.locationPath}")
+            }.onFailure { err ->
+                _uiState.update {
+                    it.copy(
+                        isStudioBusy = false,
+                        studioError = err.message ?: "Failed to extract audio."
+                    )
+                }
+            }
+        }
+    }
+
+    fun exportStudioCover(timeMs: Long) {
+        val info = _uiState.value.studioInfo ?: return
+        if (_uiState.value.isStudioBusy) return
+        viewModelScope.launch {
+            _uiState.update {
+                it.copy(
+                    isStudioBusy = true,
+                    studioProgress = 0.4f,
+                    studioStatusText = "Exporting cover frame (.jpg)…",
+                    studioError = null
+                )
+            }
+            studioEngine.exportCoverFrame(
+                uri = info.uri,
+                title = info.displayName,
+                timeMs = timeMs
+            ).onSuccess { saved ->
+                _uiState.update {
+                    it.copy(
+                        isStudioBusy = false,
+                        studioProgress = 1f,
+                        studioLastSaved = saved,
+                        studioLastSavedCount = 1
+                    )
+                }
+                emitMessage("Cover saved to ${saved.locationPath}")
+            }.onFailure { err ->
+                _uiState.update {
+                    it.copy(
+                        isStudioBusy = false,
+                        studioError = err.message ?: "Failed to save cover frame."
+                    )
+                }
+            }
+        }
+    }
+
+    fun splitStudioForSocialPreset() {
+        val info = _uiState.value.studioInfo ?: return
+        val preset = _uiState.value.studioSelectedPreset
+        if (_uiState.value.isStudioBusy) return
+        viewModelScope.launch {
+            _uiState.update {
+                it.copy(
+                    isStudioBusy = true,
+                    studioProgress = 0f,
+                    studioStatusText = "Preparing ${preset.label} split…",
+                    studioError = null
+                )
+            }
+            studioEngine.splitForSocialPreset(
+                info = info,
+                preset = preset,
+                onProgress = { partIdx, totalParts, frac ->
+                    _uiState.update {
+                        it.copy(
+                            studioProgress = frac,
+                            studioStatusText = "Exporting part $partIdx / $totalParts for ${preset.label}…"
+                        )
+                    }
+                }
+            ).onSuccess { parts ->
+                parts.forEach { recordStudioExport(it, info.displayName) }
+                _uiState.update {
+                    it.copy(
+                        isStudioBusy = false,
+                        studioProgress = 1f,
+                        studioLastSaved = parts.lastOrNull(),
+                        studioLastSavedCount = parts.size
+                    )
+                }
+                emitMessage("Saved ${parts.size} clip(s) for ${preset.label} in Movies/ClipForge.")
+            }.onFailure { err ->
+                _uiState.update {
+                    it.copy(
+                        isStudioBusy = false,
+                        studioError = err.message ?: "Failed to split video."
+                    )
+                }
+            }
+        }
+    }
+
+    private suspend fun recordStudioExport(saved: SavedPartInfo, sourceTitle: String) {
+        convertedDao.insert(
+            ConvertedVideo(
+                fileName = saved.fileName,
+                locationPath = saved.locationPath,
+                contentUri = saved.contentUri,
+                formatLabel = saved.formatLabel,
+                sizeBytes = saved.sizeBytes,
+                platformName = PlatformType.DIRECT.name,
+                sourceTitle = sourceTitle,
+                partNumber = saved.partNumber
+            )
+        )
     }
 
     private fun emitMessage(text: String) {
