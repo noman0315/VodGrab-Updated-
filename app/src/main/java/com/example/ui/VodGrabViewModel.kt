@@ -85,7 +85,7 @@ class VodGrabViewModel(application: Application) : AndroidViewModel(application)
     private val db = VodGrabDatabase.getInstance(application)
     private val dao = db.downloadDao()
     private val convertedDao = db.convertedVideoDao()
-    private val resolver = StreamResolver()
+    private val resolver = StreamResolver(application)
     private val downloadEngine = ChunkedDownloadEngine(application)
     private val studioEngine = VideoStudioEngine(application)
     private val transcoder = VideoTranscoder(application)
@@ -297,21 +297,32 @@ class VodGrabViewModel(application: Application) : AndroidViewModel(application)
     private fun startDownloadFromUrl(url: String) {
         viewModelScope.launch {
             _uiState.update { it.copy(isResolvingPreview = true) }
-            val resolved = resolver.resolvePreview(url).getOrElse {
-                MediaPreviewInfo(
-                    sourceUrl = url,
-                    title = "Stream Download",
-                    channel = resolver.detectPlatform(url).displayName,
-                    platform = resolver.detectPlatform(url),
-                    durationSeconds = 0L,
-                    estimatedSizeBytes = 0L,
-                    resolution = "Auto",
-                    thumbnailUrl = null,
-                    streamUrl = if (url.contains(".mp4") || url.contains(".webm")) url else null
-                )
-            }
+            val result = resolver.resolvePreview(url)
             _uiState.update { it.copy(isResolvingPreview = false) }
-            enqueueAndRun(resolved)
+            result.onSuccess { info ->
+                enqueueAndRun(info)
+            }.onFailure { err ->
+                val isDirectFile = url.contains(".mp4", ignoreCase = true) ||
+                    url.contains(".webm", ignoreCase = true) ||
+                    url.contains(".m3u8", ignoreCase = true)
+                if (isDirectFile) {
+                    enqueueAndRun(
+                        MediaPreviewInfo(
+                            sourceUrl = url,
+                            title = "Stream Download",
+                            channel = resolver.detectPlatform(url).displayName,
+                            platform = resolver.detectPlatform(url),
+                            durationSeconds = 0L,
+                            estimatedSizeBytes = 0L,
+                            resolution = "Auto",
+                            thumbnailUrl = null,
+                            streamUrl = url
+                        )
+                    )
+                } else {
+                    emitMessage(err.message ?: "Could not resolve stream link. Please try again.")
+                }
+            }
         }
     }
 
@@ -362,14 +373,20 @@ class VodGrabViewModel(application: Application) : AndroidViewModel(application)
 
             val directStream = info.streamUrl
             if (directStream.isNullOrBlank()) {
+                val reason = when {
+                    info.resolution.equals("Offline", ignoreCase = true) ->
+                        "This channel is currently offline with no recent public VOD available."
+                    else ->
+                        "Could not extract a playable stream URL. Check the link and your connection, then try again."
+                }
                 dao.update(
                     savedRecord.copy(
                         statusName = DownloadStatus.FAILED.name,
-                        errorMessage = "Could not extract a playable stream URL. Check that this video/VOD is public (not subscriber-only) and try again.",
+                        errorMessage = reason,
                         updatedAt = System.currentTimeMillis()
                     )
                 )
-                emitMessage("Stream link could not be extracted — verify the VOD or clip is public.")
+                emitMessage(reason)
                 return@launch
             }
 

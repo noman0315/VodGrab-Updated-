@@ -108,18 +108,25 @@ class ChunkedDownloadEngine(private val context: Context) {
         onProgress: suspend (DownloadProgressUpdate) -> Unit
     ): Result<DownloadProgressUpdate> = withContext(Dispatchers.IO) {
         runCatching {
+            val cleanUrl = downloadUrl.trim()
+                .replace("\\/", "/")
+                .replace("\\u0026", "&")
+                .replace("&amp;", "&")
             val existingCp = if (resumeExisting) checkpoints.load(jobId) else null
-            val lowerUrl = downloadUrl.lowercase(Locale.US)
+            val lowerUrl = cleanUrl.lowercase(Locale.US)
             val isHls = existingCp?.isHls ?: (
                 lowerUrl.contains(".m3u8") ||
                     lowerUrl.contains("format=m3u8") ||
                     lowerUrl.contains("live-video.net/api/video/v1") ||
-                    lowerUrl.contains("usher.ttvnw.net")
+                    lowerUrl.contains("usher.ttvnw.net") ||
+                    lowerUrl.contains("stream.kick.com") ||
+                    lowerUrl.contains("video.kick.com") ||
+                    lowerUrl.contains("kickcdn.com")
                 )
             if (isHls) {
                 downloadHlsWithSplitting(
                     jobId = jobId,
-                    playlistUrl = downloadUrl,
+                    playlistUrl = cleanUrl,
                     title = title,
                     cutMode = cutMode,
                     maxPartSizeMb = maxPartSizeMb,
@@ -580,18 +587,25 @@ class ChunkedDownloadEngine(private val context: Context) {
         maxAttempts: Int = 5
     ): ByteArray {
         var lastError: Throwable? = null
+        var sendOriginHeaders = true
         for (attempt in 1..maxAttempts) {
             coroutineContext.ensureActive()
             try {
                 val req = if (isHls) {
-                    buildHlsRequest(url, noCache = false)
+                    buildHlsRequest(url, noCache = false, includeOriginReferer = sendOriginHeaders)
                 } else {
                     Request.Builder()
                         .url(url)
-                        .header("User-Agent", CHROME_UA)
+                        .header("User-Agent", KickWebResolver.CHROME_UA)
                         .build()
                 }
                 client.newCall(req).execute().use { resp ->
+                    if (resp.code == 403 && isHls && sendOriginHeaders && attempt < maxAttempts) {
+                        // Retry without Origin/Referer for strict IVS / CloudFront signed CDNs
+                        sendOriginHeaders = false
+                        delay(250L)
+                        return@use
+                    }
                     if (resp.code == 401 || resp.code == 403 || resp.code == 404 || resp.code == 410) {
                         throw NonRetryableHttpException(resp.code, "HTTP ${resp.code} while downloading stream chunk.")
                     }
@@ -781,22 +795,37 @@ class ChunkedDownloadEngine(private val context: Context) {
         }
     }
 
-    private fun buildHlsRequest(url: String, noCache: Boolean): Request {
+    private fun buildHlsRequest(
+        url: String,
+        noCache: Boolean,
+        includeOriginReferer: Boolean = true
+    ): Request {
         val lower = url.lowercase(Locale.US)
         val builder = Request.Builder()
             .url(url)
-            .header("User-Agent", CHROME_UA)
+            .header("User-Agent", KickWebResolver.CHROME_UA)
             .header("Accept", "*/*")
             .header("Accept-Language", "en-US,en;q=0.9")
 
-        when {
-            lower.contains("kick.com") || lower.contains("live-video.net") || lower.contains("kickcdn") -> {
-                builder.header("Origin", "https://kick.com")
-                builder.header("Referer", "https://kick.com/")
+        val isKickHost = lower.contains("kick.com") || lower.contains("live-video.net") ||
+            lower.contains("kickcdn") || lower.contains("stream.kick") || lower.contains("video.kick")
+        val isTwitchHost = lower.contains("ttvnw.net") || lower.contains("twitch.tv")
+
+        if (includeOriginReferer) {
+            when {
+                isKickHost -> {
+                    builder.header("Origin", "https://kick.com")
+                    builder.header("Referer", "https://kick.com/")
+                }
+                isTwitchHost -> {
+                    builder.header("Origin", "https://www.twitch.tv")
+                    builder.header("Referer", "https://www.twitch.tv/")
+                }
             }
-            lower.contains("ttvnw.net") || lower.contains("twitch.tv") -> {
-                builder.header("Origin", "https://www.twitch.tv")
-                builder.header("Referer", "https://www.twitch.tv/")
+        }
+        if (isKickHost && lower.contains("kick.com")) {
+            KickWebResolver.getKickCookies()?.let { cookie ->
+                builder.header("Cookie", cookie)
             }
         }
         if (noCache) {
@@ -808,23 +837,37 @@ class ChunkedDownloadEngine(private val context: Context) {
 
     private suspend fun fetchPlaylistTextWithRetry(url: String, noCache: Boolean): String {
         var lastError: Throwable? = null
+        var includeOrigin = true
         for (attempt in 1..4) {
             coroutineContext.ensureActive()
             try {
-                val req = buildHlsRequest(url, noCache = noCache)
+                val req = buildHlsRequest(url, noCache = noCache, includeOriginReferer = includeOrigin)
                 client.newCall(req).execute().use { resp ->
+                    val text = resp.body?.string().orEmpty().removePrefix("\uFEFF")
+                    if (resp.code == 403 && includeOrigin && attempt < 4) {
+                        // CloudFront/IVS signed playlists sometimes reject mismatched Origin headers
+                        includeOrigin = false
+                        lastError = IllegalStateException("Playlist HTTP 403 — retrying with direct headers.")
+                        delay(300L)
+                        return@use
+                    }
                     if (!resp.isSuccessful) {
                         error("Could not fetch HLS playlist (HTTP ${resp.code}).")
                     }
-                    val text = resp.body?.string().orEmpty().removePrefix("\uFEFF")
-                    if (text.isBlank()) error("Empty HLS playlist returned.")
+                    val trimmed = text.trim()
+                    if (trimmed.isBlank()) error("Empty HLS playlist returned.")
+                    if (trimmed.startsWith("<!DOCTYPE html", ignoreCase = true) ||
+                        trimmed.startsWith("<html", ignoreCase = true)
+                    ) {
+                        error("Kick/CDN returned a security page instead of an HLS playlist.")
+                    }
                     return text
                 }
             } catch (e: kotlinx.coroutines.CancellationException) {
                 throw e
             } catch (e: Throwable) {
                 lastError = e
-                if (attempt < 4) delay(500L * attempt)
+                if (attempt < 4) delay(600L * attempt)
             }
         }
         throw (lastError ?: IllegalStateException("Could not fetch HLS playlist."))

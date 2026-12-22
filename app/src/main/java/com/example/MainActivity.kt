@@ -267,6 +267,8 @@ class MainActivity : ComponentActivity() {
                         MainTab.QUEUE -> QueueScreen(
                             downloads = downloads,
                             tempCacheBytes = uiState.tempCacheBytes,
+                            keepScreenAwake = settings.keepScreenAwake,
+                            onToggleKeepScreenAwake = viewModel::toggleKeepScreenAwake,
                             onPurgeTemp = viewModel::purgeTempCache,
                             onClearFinished = viewModel::clearFinishedRecords,
                             onPreviewRecord = viewModel::previewSavedRecord,

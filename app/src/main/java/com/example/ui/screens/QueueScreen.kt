@@ -1,5 +1,7 @@
 package com.example.ui.screens
 
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -18,6 +20,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.AutoDelete
+import androidx.compose.material.icons.rounded.BedtimeOff
 import androidx.compose.material.icons.rounded.Cancel
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.DeleteOutline
@@ -35,9 +38,12 @@ import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
+import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -58,12 +64,15 @@ import com.example.ui.theme.ObsidianBorder
 import com.example.ui.theme.ObsidianSurface
 import com.example.ui.theme.ObsidianSurfaceVariant
 import com.example.ui.theme.ReclaimedEmerald
+import com.example.ui.theme.StreamViolet
 import com.example.util.Formatters
 
 @Composable
 fun QueueScreen(
     downloads: List<DownloadRecord>,
     tempCacheBytes: Long,
+    keepScreenAwake: Boolean,
+    onToggleKeepScreenAwake: (Boolean) -> Unit,
     onPurgeTemp: () -> Unit,
     onClearFinished: () -> Unit,
     onPreviewRecord: (DownloadRecord) -> Unit,
@@ -73,6 +82,17 @@ fun QueueScreen(
     onDeleteRecord: (DownloadRecord) -> Unit,
     modifier: Modifier = Modifier
 ) {
+    val activeCount = downloads.count {
+        it.status in listOf(
+            DownloadStatus.QUEUED,
+            DownloadStatus.RESOLVING,
+            DownloadStatus.DOWNLOADING,
+            DownloadStatus.PAUSED,
+            DownloadStatus.SPLITTING,
+            DownloadStatus.CONVERTING_MP4,
+            DownloadStatus.CLEANING_TEMP
+        )
+    }
     LazyColumn(
         modifier = modifier.fillMaxSize(),
         contentPadding = PaddingValues(16.dp),
@@ -96,6 +116,112 @@ fun QueueScreen(
                     ) {
                         Text("Clear Done", color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
+                }
+            }
+        }
+
+        // Wake Up Screen Quick Toggle Card
+        item {
+            val containerColor by animateColorAsState(
+                targetValue = if (keepScreenAwake) StreamViolet.copy(alpha = 0.16f) else ObsidianSurface,
+                animationSpec = tween(220),
+                label = "keep_awake_bg"
+            )
+            val borderColor by animateColorAsState(
+                targetValue = if (keepScreenAwake) StreamViolet else ObsidianBorder,
+                animationSpec = tween(220),
+                label = "keep_awake_border"
+            )
+            val subtitleText = when {
+                keepScreenAwake && activeCount > 0 ->
+                    stringResource(R.string.queue_keep_awake_active_on, activeCount)
+                keepScreenAwake ->
+                    stringResource(R.string.queue_keep_awake_idle_on)
+                else ->
+                    stringResource(R.string.queue_keep_awake_off)
+            }
+            Surface(
+                onClick = { onToggleKeepScreenAwake(!keepScreenAwake) },
+                shape = RoundedCornerShape(18.dp),
+                color = containerColor,
+                border = androidx.compose.foundation.BorderStroke(1.dp, borderColor),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("queue_keep_screen_awake_card")
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 14.dp, vertical = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier
+                            .weight(1f)
+                            .padding(end = 10.dp)
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(38.dp)
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(
+                                    if (keepScreenAwake) StreamViolet.copy(alpha = 0.28f)
+                                    else ObsidianSurfaceVariant
+                                ),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.BedtimeOff,
+                                contentDescription = stringResource(R.string.queue_keep_awake_title),
+                                tint = if (keepScreenAwake) Color(0xFFE9D5FF) else MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.size(20.dp)
+                            )
+                        }
+                        Spacer(modifier = Modifier.width(12.dp))
+                        Column {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Text(
+                                    text = stringResource(R.string.queue_keep_awake_title),
+                                    style = MaterialTheme.typography.titleSmall,
+                                    color = if (keepScreenAwake) Color.White else MaterialTheme.colorScheme.onSurface,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                                if (keepScreenAwake) {
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Box(
+                                        modifier = Modifier
+                                            .clip(RoundedCornerShape(6.dp))
+                                            .background(StreamViolet.copy(alpha = 0.35f))
+                                            .padding(horizontal = 6.dp, vertical = 2.dp)
+                                    ) {
+                                        Text(
+                                            text = "ON",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = Color(0xFFF3E8FF),
+                                            fontWeight = FontWeight.Bold
+                                        )
+                                    }
+                                }
+                            }
+                            Spacer(modifier = Modifier.height(2.dp))
+                            Text(
+                                text = subtitleText,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = if (keepScreenAwake) Color(0xFFDDD6FE) else MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+                    Switch(
+                        checked = keepScreenAwake,
+                        onCheckedChange = onToggleKeepScreenAwake,
+                        modifier = Modifier.testTag("queue_keep_screen_awake_switch"),
+                        colors = SwitchDefaults.colors(
+                            checkedThumbColor = Color(0xFF1A0B2E),
+                            checkedTrackColor = Color(0xFFC4B5FD)
+                        )
+                    )
                 }
             }
         }

@@ -1,26 +1,34 @@
 package com.example.engine
 
+import android.content.Context
 import com.example.data.ClipItem
 import com.example.data.MediaPreviewInfo
 import com.example.data.PlatformType
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
+import okhttp3.ConnectionPool
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONArray
 import org.json.JSONObject
+import java.net.SocketTimeoutException
 import java.net.URI
 import java.net.URLEncoder
 import java.util.Locale
 import java.util.concurrent.TimeUnit
 
-class StreamResolver {
+class StreamResolver(private val context: Context? = null) {
     private val client = OkHttpClient.Builder()
-        .connectTimeout(15, TimeUnit.SECONDS)
-        .readTimeout(20, TimeUnit.SECONDS)
+        .connectionPool(ConnectionPool(8, 3, TimeUnit.MINUTES))
+        .connectTimeout(20, TimeUnit.SECONDS)
+        .readTimeout(30, TimeUnit.SECONDS)
+        .writeTimeout(30, TimeUnit.SECONDS)
+        .retryOnConnectionFailure(true)
         .followRedirects(true)
+        .followSslRedirects(true)
         .build()
 
     private val jsonMedia = "application/json; charset=utf-8".toMediaType()
@@ -501,80 +509,238 @@ class StreamResolver {
         }
     }
 
-    private fun resolveKick(url: String): MediaPreviewInfo {
-        val browserUa = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
-
-        fun kickRequest(targetUrl: String): Request = Request.Builder()
+    private fun buildKickRequest(targetUrl: String, expectJson: Boolean): Request {
+        val builder = Request.Builder()
             .url(targetUrl)
-            .header("Accept", "application/json, text/plain, */*")
+            .header(
+                "Accept",
+                if (expectJson) "application/json, text/plain, */*" else "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8"
+            )
             .header("Accept-Language", "en-US,en;q=0.9")
             .header("Referer", "https://kick.com/")
             .header("Origin", "https://kick.com")
-            .header("User-Agent", browserUa)
-            .build()
+            .header("Sec-Fetch-Dest", if (expectJson) "empty" else "document")
+            .header("Sec-Fetch-Mode", if (expectJson) "cors" else "navigate")
+            .header("Sec-Fetch-Site", if (expectJson) "same-origin" else "none")
+            .header("Cache-Control", "no-cache")
+            .header("User-Agent", KickWebResolver.CHROME_UA)
+        KickWebResolver.getKickCookies()?.let { cookie ->
+            builder.header("Cookie", cookie)
+        }
+        return builder.build()
+    }
+
+    private fun isCloudflareChallenge(code: Int, body: String): Boolean {
+        if (code == 403 || code == 503) {
+            if (body.contains("cf-", ignoreCase = true) ||
+                body.contains("cloudflare", ignoreCase = true) ||
+                body.contains("Just a moment", ignoreCase = true) ||
+                body.contains("__cf_chl", ignoreCase = true) ||
+                body.contains("<!DOCTYPE html", ignoreCase = true) ||
+                body.isBlank()
+            ) {
+                return true
+            }
+        }
+        return body.contains("Just a moment...", ignoreCase = true) ||
+            body.contains("cf-browser-verification", ignoreCase = true) ||
+            body.contains("Enable JavaScript and cookies to continue", ignoreCase = true)
+    }
+
+    private suspend fun fetchKickText(
+        targetUrl: String,
+        expectJson: Boolean,
+        onError: (String) -> Unit
+    ): String? {
+        var needWebFallback = false
+        for (attempt in 1..3) {
+            try {
+                client.newCall(buildKickRequest(targetUrl, expectJson)).execute().use { resp ->
+                    val body = resp.body?.string().orEmpty().removePrefix("\uFEFF").trim()
+                    if (isCloudflareChallenge(resp.code, body)) {
+                        needWebFallback = true
+                        onError("Kick Cloudflare security check (HTTP ${resp.code}).")
+                        return@use
+                    }
+                    if (resp.isSuccessful) {
+                        if (expectJson && !(body.startsWith("{") || body.startsWith("["))) {
+                            needWebFallback = true
+                            onError("Kick returned unexpected HTML instead of stream data.")
+                            return@use
+                        }
+                        if (body.isNotBlank()) return body
+                    }
+                    when (resp.code) {
+                        404 -> {
+                            onError("Kick video/channel not found (HTTP 404).")
+                            return null
+                        }
+                        401 -> {
+                            onError("Kick requires login/subscriber access for this content (HTTP 401).")
+                            return null
+                        }
+                        429, in 500..599 -> {
+                            onError("Kick server busy (HTTP ${resp.code}).")
+                            if (attempt < 3) delay(700L * attempt)
+                        }
+                        else -> {
+                            onError("Kick request failed (HTTP ${resp.code}).")
+                            if (attempt < 3) delay(500L * attempt)
+                        }
+                    }
+                }
+                if (needWebFallback) break
+            } catch (_: SocketTimeoutException) {
+                onError("Kick connection timed out — please retry.")
+                if (attempt < 3) delay(700L * attempt)
+            } catch (e: Throwable) {
+                onError("Kick connection error: ${e.message ?: "network issue"}")
+                if (attempt < 3) delay(600L * attempt)
+            }
+        }
+
+        // Automatic Chromium WebView fallback for Cloudflare 403 / JS challenges
+        val ctx = context
+        if (needWebFallback && ctx != null) {
+            val webResult = KickWebResolver.fetchWithWebView(
+                context = ctx,
+                targetUrl = targetUrl,
+                expectJson = expectJson
+            )
+            if (!webResult.isNullOrBlank()) {
+                return webResult
+            }
+        }
+        return null
+    }
+
+    private fun unescapeStreamUrl(raw: String?): String? {
+        if (raw.isNullOrBlank()) return null
+        val cleaned = raw.trim()
+            .removeSurrounding("\"")
+            .replace("\\/", "/")
+            .replace("\\u0026", "&")
+            .replace("\\u003d", "=")
+            .replace("&amp;", "&")
+            .trim()
+        return cleaned.takeIf { it.startsWith("http://") || it.startsWith("https://") }
+    }
+
+    private fun extractM3u8FromHtml(html: String): String? {
+        val unescaped = html
+            .replace("\\/", "/")
+            .replace("\\u0026", "&")
+            .replace("\\u003d", "=")
+            .replace("&amp;", "&")
+        val patterns = listOf(
+            Regex("\"source\"\\s*:\\s*\"(https?://[^\"\\s]+\\.m3u8[^\"\\s]*)\""),
+            Regex("\"playback_url\"\\s*:\\s*\"(https?://[^\"\\s]+\\.m3u8[^\"\\s]*)\""),
+            Regex("(https?://[a-zA-Z0-9._\\-]*live-video\\.net/[^\"'\\s<>]+\\.m3u8[^\"'\\s<>]*)"),
+            Regex("(https?://[a-zA-Z0-9._\\-]*(?:kick\\.com|kickcdn\\.com)/[^\"'\\s<>]+\\.m3u8[^\"'\\s<>]*)")
+        )
+        for (p in patterns) {
+            val match = p.find(unescaped)?.groupValues?.getOrNull(1)
+            val valid = unescapeStreamUrl(match)
+            if (valid != null) return valid
+        }
+        return null
+    }
+
+    private fun parseVideosArray(raw: String): JSONArray? {
+        val trimmed = raw.trim()
+        return runCatching {
+            when {
+                trimmed.startsWith("[") -> JSONArray(trimmed)
+                trimmed.startsWith("{") -> {
+                    val obj = JSONObject(trimmed)
+                    obj.optJSONArray("data") ?: obj.optJSONArray("videos")
+                }
+                else -> null
+            }
+        }.getOrNull()
+    }
+
+    private fun extractKickVideoUuid(url: String): String? {
+        return Regex("/videos?/([a-fA-F0-9\\-]{8,})").find(url)?.groupValues?.getOrNull(1)
+            ?: Regex("[?&]video=([a-fA-F0-9\\-]{8,})").find(url)?.groupValues?.getOrNull(1)
+    }
+
+    private suspend fun resolveKick(url: String): MediaPreviewInfo {
+        var lastError = ""
+        var subscriberOnly = false
 
         fun extractThumb(obj: JSONObject?): String? {
             if (obj == null) return null
             val asObj = obj.optJSONObject("thumbnail")
             if (asObj != null) {
-                return asObj.optString("url").takeIf { it.isNotBlank() }
-                    ?: asObj.optString("src").takeIf { it.isNotBlank() }
+                return unescapeStreamUrl(asObj.optString("url"))
+                    ?: unescapeStreamUrl(asObj.optString("src"))
             }
-            val asStr = obj.optString("thumbnail")
-            return asStr.takeIf { it.isNotBlank() && it.startsWith("http") }
+            return unescapeStreamUrl(obj.optString("thumbnail"))
         }
 
         // 1. Kick Clip (supports ?clip=ID or /clips/ID)
         val clipId = Regex("[?&]clip=([\\w\\-]+)").find(url)?.groupValues?.getOrNull(1)
             ?: Regex("/clips/([\\w\\-]+)").find(url)?.groupValues?.getOrNull(1)
         if (clipId != null) {
-            runCatching {
-                client.newCall(kickRequest("https://kick.com/api/v2/clips/$clipId")).execute().use { resp ->
-                    if (resp.isSuccessful) {
-                        val clip = JSONObject(resp.body?.string().orEmpty()).optJSONObject("clip")
-                        if (clip != null) {
-                            val duration = clip.optLong("duration", 30L)
-                            val streamUrl = clip.optString("clip_url").takeIf { it.isNotBlank() }
-                                ?: clip.optString("video_url").takeIf { it.isNotBlank() }
-                            return MediaPreviewInfo(
-                                sourceUrl = url,
-                                title = clip.optString("title", "Kick Clip"),
-                                channel = clip.optJSONObject("channel")?.optString("username", "Kick") ?: "Kick",
-                                platform = PlatformType.KICK,
-                                durationSeconds = duration,
-                                estimatedSizeBytes = duration * 700_000L,
-                                resolution = "1080p",
-                                thumbnailUrl = clip.optString("thumbnail_url").takeIf { it.isNotBlank() },
-                                streamUrl = streamUrl,
-                                isClip = true
-                            )
-                        }
+            val rawClip = fetchKickText("https://kick.com/api/v2/clips/$clipId", expectJson = true) { lastError = it }
+            if (!rawClip.isNullOrBlank()) {
+                val clip = runCatching { JSONObject(rawClip).optJSONObject("clip") ?: JSONObject(rawClip) }.getOrNull()
+                if (clip != null) {
+                    val duration = clip.optLong("duration", 30L)
+                    val streamUrl = unescapeStreamUrl(clip.optString("clip_url"))
+                        ?: unescapeStreamUrl(clip.optString("video_url"))
+                    if (streamUrl != null) {
+                        return MediaPreviewInfo(
+                            sourceUrl = url,
+                            title = clip.optString("title", "Kick Clip"),
+                            channel = clip.optJSONObject("channel")?.optString("username", "Kick") ?: "Kick",
+                            platform = PlatformType.KICK,
+                            durationSeconds = duration,
+                            estimatedSizeBytes = duration * 700_000L,
+                            resolution = "1080p",
+                            thumbnailUrl = unescapeStreamUrl(clip.optString("thumbnail_url")),
+                            streamUrl = streamUrl,
+                            isClip = true
+                        )
                     }
                 }
             }
         }
 
-        // 2. Kick VOD (supports /video/<uuid> and /<channel>/videos/<uuid>)
-        val videoUuid = Regex("/videos?/([a-fA-F0-9\\-]+)").find(url)?.groupValues?.getOrNull(1)
+        // 2. Kick VOD (supports /video/<uuid>, /<channel>/videos/<uuid>, ?video=<uuid>)
+        val videoUuid = extractKickVideoUuid(url)
+        val slug = extractChannelSlug(url)
         if (videoUuid != null) {
-            runCatching {
-                client.newCall(kickRequest("https://kick.com/api/v1/video/$videoUuid")).execute().use { resp ->
-                    if (resp.isSuccessful) {
-                        val obj = JSONObject(resp.body?.string().orEmpty())
-                        val livestream = obj.optJSONObject("livestream")
-                        val source = obj.optString("source").takeIf { it.isNotBlank() }
-                            ?: obj.optString("playback_url").takeIf { it.isNotBlank() }
-                            ?: livestream?.optString("playback_url")?.takeIf { it.isNotBlank() }
-                            ?: livestream?.optString("source")?.takeIf { it.isNotBlank() }
-                        val durationMs = livestream?.optLong("duration", 0L) ?: obj.optLong("duration", 0L)
-                        val durationSec = if (durationMs > 10_000L) durationMs / 1000L else durationMs
+            val rawVod = fetchKickText("https://kick.com/api/v1/video/$videoUuid", expectJson = true) { lastError = it }
+            if (!rawVod.isNullOrBlank()) {
+                val obj = runCatching { JSONObject(rawVod) }.getOrNull()
+                if (obj != null) {
+                    val livestream = obj.optJSONObject("livestream")
+                    val channelObj = livestream?.optJSONObject("channel") ?: obj.optJSONObject("channel")
+                    val isSubOnly = obj.optBoolean("subscribers_only", false) ||
+                        obj.optBoolean("is_subscriber_only", false) ||
+                        channelObj?.optBoolean("subscription_enabled", false) == true &&
+                        obj.optString("source").isBlank() &&
+                        livestream?.optString("is_mature") == "sub_only"
+                    if (isSubOnly) subscriberOnly = true
+
+                    val source = unescapeStreamUrl(obj.optString("source"))
+                        ?: unescapeStreamUrl(obj.optString("playback_url"))
+                        ?: unescapeStreamUrl(livestream?.optString("source"))
+                        ?: unescapeStreamUrl(livestream?.optString("playback_url"))
+                        ?: unescapeStreamUrl(obj.optJSONObject("video")?.optString("source"))
+                        ?: unescapeStreamUrl(channelObj?.optString("playback_url"))
+                    val durationMs = livestream?.optLong("duration", 0L) ?: obj.optLong("duration", 0L)
+                    val durationSec = if (durationMs > 10_000L) durationMs / 1000L else durationMs
+                    if (source != null) {
                         return MediaPreviewInfo(
                             sourceUrl = url,
                             title = livestream?.optString("session_title")?.takeIf { it.isNotBlank() }
                                 ?: obj.optString("title", "Kick VOD"),
-                            channel = livestream?.optJSONObject("channel")?.optJSONObject("user")?.optString("username")
-                                ?: livestream?.optJSONObject("channel")?.optString("slug")
-                                ?: "Kick",
+                            channel = channelObj?.optJSONObject("user")?.optString("username")
+                                ?: channelObj?.optString("slug")
+                                ?: slug.ifBlank { "Kick" },
                             platform = PlatformType.KICK,
                             durationSeconds = durationSec,
                             estimatedSizeBytes = durationSec * 800_000L,
@@ -586,100 +752,32 @@ class StreamResolver {
                     }
                 }
             }
-        }
 
-        // 3. Kick Live Channel (kick.com/<slug>) with automatic fallback to latest VOD / Clip
-        val slug = extractChannelSlug(url)
-        if (slug.isNotBlank()) {
-            // 3a. Try live channel endpoint first
-            runCatching {
-                client.newCall(kickRequest("https://kick.com/api/v2/channels/$slug")).execute().use { resp ->
-                    if (resp.isSuccessful) {
-                        val obj = JSONObject(resp.body?.string().orEmpty())
-                        val live = obj.optJSONObject("livestream")
-                        val channelName = obj.optJSONObject("user")?.optString("username")
-                            ?.takeIf { it.isNotBlank() } ?: slug
-                        val playback = obj.optString("playback_url").takeIf { it.isNotBlank() }
-                            ?: live?.optString("playback_url")?.takeIf { it.isNotBlank() }
-                            ?: live?.optString("source")?.takeIf { it.isNotBlank() }
-
-                        // Prefer live-from-start VOD if Kick marks an active VOD recording
-                        val vodListUrl = "https://kick.com/api/v2/channels/$slug/videos"
-                        if (live != null) {
-                            // Try matching latest active VOD first for start-of-stream support
-                            val activeVodSource = runCatching {
-                                client.newCall(kickRequest(vodListUrl)).execute().use { vResp ->
-                                    if (!vResp.isSuccessful) return@use null
-                                    val arr = JSONArray(vResp.body?.string().orEmpty())
-                                    val first = arr.optJSONObject(0) ?: return@use null
-                                    val isLiveVod = first.optBoolean("is_live", false) ||
-                                        first.optInt("livestream_id", -1) == live.optInt("id", -2)
-                                    if (isLiveVod) {
-                                        first.optString("source").takeIf { it.isNotBlank() }
-                                            ?: first.optJSONObject("video")?.optString("source")?.takeIf { it.isNotBlank() }
-                                    } else null
-                                }
-                            }.getOrNull()
-
-                            val finalStreamUrl = activeVodSource ?: playback
-                            if (!finalStreamUrl.isNullOrBlank()) {
+            // 2b. Exact UUID lookup inside channel videos list (in case api/v1/video failed or returned 403/404)
+            if (slug.isNotBlank() && !slug.equals(videoUuid, ignoreCase = true)) {
+                val rawList = fetchKickText("https://kick.com/api/v2/channels/$slug/videos", expectJson = true) { lastError = it }
+                val arr = rawList?.let { parseVideosArray(it) }
+                if (arr != null) {
+                    for (i in 0 until arr.length()) {
+                        val item = arr.optJSONObject(i) ?: continue
+                        val itemUuid = item.optJSONObject("video")?.optString("uuid")
+                            ?: item.optString("uuid")
+                        if (itemUuid.equals(videoUuid, ignoreCase = true)) {
+                            val source = unescapeStreamUrl(item.optString("source"))
+                                ?: unescapeStreamUrl(item.optJSONObject("video")?.optString("source"))
+                                ?: unescapeStreamUrl(item.optString("playback_url"))
+                            if (source != null) {
+                                val durationMs = item.optLong("duration", 0L)
+                                val durationSec = if (durationMs > 10_000L) durationMs / 1000L else durationMs
                                 return MediaPreviewInfo(
                                     sourceUrl = url,
-                                    title = live.optString("session_title", "$channelName Live Stream"),
-                                    channel = channelName,
-                                    platform = PlatformType.KICK,
-                                    durationSeconds = 0L,
-                                    estimatedSizeBytes = 0L,
-                                    resolution = if (activeVodSource != null) "Live From Start" else "Live HLS",
-                                    thumbnailUrl = extractThumb(live),
-                                    streamUrl = finalStreamUrl
-                                )
-                            }
-                        }
-
-                        // Even if live is null, some Kick channels return playback_url directly
-                        if (!playback.isNullOrBlank() && live != null) {
-                            return MediaPreviewInfo(
-                                sourceUrl = url,
-                                title = live.optString("session_title", "$channelName on Kick"),
-                                channel = channelName,
-                                platform = PlatformType.KICK,
-                                durationSeconds = 0L,
-                                estimatedSizeBytes = 0L,
-                                resolution = "Live HLS",
-                                thumbnailUrl = extractThumb(live),
-                                streamUrl = playback
-                            )
-                        }
-                    }
-                }
-            }
-
-            // 3b. Offline fallback: latest public Kick VOD
-            runCatching {
-                client.newCall(kickRequest("https://kick.com/api/v2/channels/$slug/videos")).execute().use { resp ->
-                    if (resp.isSuccessful) {
-                        val raw = resp.body?.string().orEmpty().trim()
-                        val arr = if (raw.startsWith("[")) JSONArray(raw) else JSONObject(raw).optJSONArray("data")
-                        val latest = arr?.optJSONObject(0)
-                        if (latest != null) {
-                            val source = latest.optString("source").takeIf { it.isNotBlank() }
-                                ?: latest.optJSONObject("video")?.optString("source")?.takeIf { it.isNotBlank() }
-                                ?: latest.optString("playback_url").takeIf { it.isNotBlank() }
-                            val durationMs = latest.optLong("duration", 0L)
-                            val durationSec = if (durationMs > 10_000L) durationMs / 1000L else durationMs
-                            val vodUuid = latest.optJSONObject("video")?.optString("uuid")
-                                ?: latest.optString("uuid")
-                            if (!source.isNullOrBlank()) {
-                                return MediaPreviewInfo(
-                                    sourceUrl = if (!vodUuid.isNullOrBlank()) "https://kick.com/$slug/videos/$vodUuid" else url,
-                                    title = latest.optString("session_title", "$slug Latest VOD"),
+                                    title = item.optString("session_title", "Kick VOD"),
                                     channel = slug,
                                     platform = PlatformType.KICK,
                                     durationSeconds = durationSec,
                                     estimatedSizeBytes = durationSec * 800_000L,
                                     resolution = "1080p60 HLS",
-                                    thumbnailUrl = extractThumb(latest),
+                                    thumbnailUrl = extractThumb(item),
                                     streamUrl = source,
                                     isClip = false
                                 )
@@ -689,7 +787,106 @@ class StreamResolver {
                 }
             }
 
-            // 3c. Final fallback: latest public Kick clip
+            // 2c. Direct HTML scrape fallback for this exact VOD page
+            val html = fetchKickText(url, expectJson = false) { lastError = it }
+            val scraped = html?.let { extractM3u8FromHtml(it) }
+            if (scraped != null) {
+                return MediaPreviewInfo(
+                    sourceUrl = url,
+                    title = "Kick VOD",
+                    channel = slug.ifBlank { "Kick" },
+                    platform = PlatformType.KICK,
+                    durationSeconds = 0L,
+                    estimatedSizeBytes = 0L,
+                    resolution = "HLS",
+                    thumbnailUrl = null,
+                    streamUrl = scraped,
+                    isClip = false
+                )
+            }
+
+            val reason = when {
+                subscriberOnly -> "This Kick VOD appears to be subscriber-only."
+                lastError.isNotBlank() -> lastError
+                else -> "Could not locate a playable playlist for this Kick VOD."
+            }
+            error(reason)
+        }
+
+        // 3. Kick Live Channel (kick.com/<slug>) with automatic fallback to latest VOD / Clip
+        if (slug.isNotBlank()) {
+            val rawChannel = fetchKickText("https://kick.com/api/v2/channels/$slug", expectJson = true) { lastError = it }
+            if (!rawChannel.isNullOrBlank()) {
+                val obj = runCatching { JSONObject(rawChannel) }.getOrNull()
+                if (obj != null) {
+                    val live = obj.optJSONObject("livestream")
+                    val channelName = obj.optJSONObject("user")?.optString("username")
+                        ?.takeIf { it.isNotBlank() } ?: slug
+                    val playback = unescapeStreamUrl(obj.optString("playback_url"))
+                        ?: unescapeStreamUrl(live?.optString("playback_url"))
+                        ?: unescapeStreamUrl(live?.optString("source"))
+
+                    if (live != null) {
+                        // Prefer active VOD recording for live-from-start when available
+                        val activeVodSource = run {
+                            val rawList = fetchKickText("https://kick.com/api/v2/channels/$slug/videos", expectJson = true) {}
+                            val arr = rawList?.let { parseVideosArray(it) } ?: return@run null
+                            val first = arr.optJSONObject(0) ?: return@run null
+                            val isLiveVod = first.optBoolean("is_live", false) ||
+                                first.optInt("livestream_id", -1) == live.optInt("id", -2)
+                            if (isLiveVod) {
+                                unescapeStreamUrl(first.optString("source"))
+                                    ?: unescapeStreamUrl(first.optJSONObject("video")?.optString("source"))
+                            } else null
+                        }
+
+                        val finalStreamUrl = activeVodSource ?: playback
+                        if (!finalStreamUrl.isNullOrBlank()) {
+                            return MediaPreviewInfo(
+                                sourceUrl = url,
+                                title = live.optString("session_title", "$channelName Live Stream"),
+                                channel = channelName,
+                                platform = PlatformType.KICK,
+                                durationSeconds = 0L,
+                                estimatedSizeBytes = 0L,
+                                resolution = if (activeVodSource != null) "Live From Start" else "Live HLS",
+                                thumbnailUrl = extractThumb(live),
+                                streamUrl = finalStreamUrl
+                            )
+                        }
+                    }
+                }
+            }
+
+            // 3b. Offline fallback: latest public Kick VOD
+            val rawVideos = fetchKickText("https://kick.com/api/v2/channels/$slug/videos", expectJson = true) { lastError = it }
+            val arr = rawVideos?.let { parseVideosArray(it) }
+            val latest = arr?.optJSONObject(0)
+            if (latest != null) {
+                val source = unescapeStreamUrl(latest.optString("source"))
+                    ?: unescapeStreamUrl(latest.optJSONObject("video")?.optString("source"))
+                    ?: unescapeStreamUrl(latest.optString("playback_url"))
+                val durationMs = latest.optLong("duration", 0L)
+                val durationSec = if (durationMs > 10_000L) durationMs / 1000L else durationMs
+                val vodUuid = latest.optJSONObject("video")?.optString("uuid")
+                    ?: latest.optString("uuid")
+                if (!source.isNullOrBlank()) {
+                    return MediaPreviewInfo(
+                        sourceUrl = if (!vodUuid.isNullOrBlank()) "https://kick.com/$slug/videos/$vodUuid" else url,
+                        title = latest.optString("session_title", "$slug Latest VOD"),
+                        channel = slug,
+                        platform = PlatformType.KICK,
+                        durationSeconds = durationSec,
+                        estimatedSizeBytes = durationSec * 800_000L,
+                        resolution = "1080p60 HLS",
+                        thumbnailUrl = extractThumb(latest),
+                        streamUrl = source,
+                        isClip = false
+                    )
+                }
+            }
+
+            // 3c. Fallback: latest public Kick clip
             val latestClip = runCatching { fetchKickClips(slug).firstOrNull() }.getOrNull()
             if (latestClip != null && !latestClip.playbackUrl.isNullOrBlank()) {
                 return MediaPreviewInfo(
@@ -705,34 +902,41 @@ class StreamResolver {
                     isClip = true
                 )
             }
+
+            // 3d. Final HTML scrape fallback for live/VOD page
+            val html = fetchKickText(url, expectJson = false) { lastError = it }
+            val scraped = html?.let { extractM3u8FromHtml(it) }
+            if (scraped != null) {
+                return MediaPreviewInfo(
+                    sourceUrl = url,
+                    title = "$slug on Kick",
+                    channel = slug,
+                    platform = PlatformType.KICK,
+                    durationSeconds = 0L,
+                    estimatedSizeBytes = 0L,
+                    resolution = "HLS",
+                    thumbnailUrl = null,
+                    streamUrl = scraped
+                )
+            }
         }
 
-        return MediaPreviewInfo(
-            sourceUrl = url,
-            title = "Kick Stream / VOD",
-            channel = slug,
-            platform = PlatformType.KICK,
-            durationSeconds = 0L,
-            estimatedSizeBytes = 0L,
-            resolution = "1080p60",
-            thumbnailUrl = null,
-            streamUrl = null
-        )
+        val finalReason = when {
+            subscriberOnly -> "This Kick stream/VOD is subscriber-only."
+            lastError.isNotBlank() -> lastError
+            else -> "Kick channel appears offline with no public VOD or clip available."
+        }
+        error(finalReason)
     }
 
-    private fun fetchKickClips(channelSlug: String): List<ClipItem> {
-        val browserUa = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
-        val request = Request.Builder()
-            .url("https://kick.com/api/v2/channels/$channelSlug/clips?cursor=0&sort=view&time=week")
-            .header("Accept", "application/json, text/plain, */*")
-            .header("Accept-Language", "en-US,en;q=0.9")
-            .header("Referer", "https://kick.com/")
-            .header("Origin", "https://kick.com")
-            .header("User-Agent", browserUa)
-            .build()
-        client.newCall(request).execute().use { resp ->
-            if (!resp.isSuccessful) return emptyList()
-            val root = JSONObject(resp.body?.string().orEmpty())
+    private suspend fun fetchKickClips(channelSlug: String): List<ClipItem> {
+        val raw = fetchKickText(
+            targetUrl = "https://kick.com/api/v2/channels/$channelSlug/clips?cursor=0&sort=view&time=week",
+            expectJson = true
+        ) {} ?: return emptyList()
+
+        return runCatching {
+            val root = JSONObject(raw)
             val clips = root.optJSONArray("clips") ?: JSONArray()
             val list = mutableListOf<ClipItem>()
             for (i in 0 until clips.length()) {
@@ -747,15 +951,15 @@ class StreamResolver {
                         platform = PlatformType.KICK,
                         durationSeconds = obj.optLong("duration", 30L),
                         viewCount = obj.optLong("views", 0L),
-                        thumbnailUrl = obj.optString("thumbnail_url").takeIf { it.isNotBlank() },
+                        thumbnailUrl = unescapeStreamUrl(obj.optString("thumbnail_url")),
                         clipUrl = "https://kick.com/$channelSlug?clip=$id",
-                        playbackUrl = obj.optString("clip_url").takeIf { it.isNotBlank() },
+                        playbackUrl = unescapeStreamUrl(obj.optString("clip_url")),
                         createdAt = obj.optString("created_at", "").take(10)
                     )
                 )
             }
-            return list
-        }
+            list
+        }.getOrDefault(emptyList())
     }
 
     private fun resolveDirectOrHls(url: String, platform: PlatformType): MediaPreviewInfo {

@@ -62,6 +62,10 @@
     <string name="queue_empty_desc">Paste a video or clip link on the Grab tab to start downloading with automatic part cleanup.</string>
     <string name="action_clear_temp">Purge Temp Cache</string>
     <string name="temp_cache_label">Current temp cache</string>
+    <string name="queue_keep_awake_title">Wake Up Screen</string>
+    <string name="queue_keep_awake_active_on">Screen stays awake for %1$d active download(s)</string>
+    <string name="queue_keep_awake_idle_on">Ready — screen stays awake once downloads start</string>
+    <string name="queue_keep_awake_off">Tap ON so your screen never sleeps during big queues</string>
 
     <!-- Engine / yt-dlp Updates -->
     <string name="engine_title">yt-dlp Engine Optimizer</string>
