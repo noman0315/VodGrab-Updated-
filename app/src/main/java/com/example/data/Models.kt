@@ -42,6 +42,19 @@ enum class VideoQuality(val displayName: String, val maxHeight: Int) {
     P360("360p", 360)
 }
 
+data class StreamQualityOption(
+    val id: String,
+    val label: String,
+    val height: Int,
+    val bandwidthBps: Long,
+    val estimatedSizeBytes: Long,
+    val playlistUrl: String,
+    val fps: Int = 0
+) {
+    val mbps: Float
+        get() = if (bandwidthBps > 0L) (bandwidthBps / 1_000_000.0).toFloat() else 0f
+}
+
 data class MediaPreviewInfo(
     val sourceUrl: String,
     val title: String,
@@ -52,7 +65,9 @@ data class MediaPreviewInfo(
     val resolution: String,
     val thumbnailUrl: String?,
     val streamUrl: String?,
-    val isClip: Boolean = false
+    val isClip: Boolean = false,
+    val qualityOptions: List<StreamQualityOption> = emptyList(),
+    val isValidated: Boolean = false
 )
 
 data class ClipItem(

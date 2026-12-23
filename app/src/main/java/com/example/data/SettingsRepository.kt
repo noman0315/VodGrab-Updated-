@@ -33,6 +33,9 @@ data class AppSettings(
     val keepScreenAwake: Boolean = false,
     val preferredQuality: VideoQuality = VideoQuality.AUTO,
     val targetBitrateMbps: Float = 0f,
+    val maxConcurrentDownloads: Int = 1,
+    val sizeStartText: String = "",
+    val sizeEndText: String = "",
     val adMobConfig: AdMobConfig = AdMobConfig()
 )
 
@@ -54,6 +57,9 @@ class SettingsRepository(private val context: Context) {
         val KEEP_SCREEN_AWAKE = booleanPreferencesKey("keep_screen_awake")
         val PREFERRED_QUALITY = stringPreferencesKey("preferred_quality")
         val TARGET_BITRATE_MBPS = floatPreferencesKey("target_bitrate_mbps")
+        val MAX_CONCURRENT_DOWNLOADS = intPreferencesKey("max_concurrent_downloads")
+        val SIZE_START = stringPreferencesKey("size_start")
+        val SIZE_END = stringPreferencesKey("size_end")
 
         val ADS_ENABLED = booleanPreferencesKey("ads_enabled")
         val ADS_TEST_MODE = booleanPreferencesKey("ads_test_mode")
@@ -80,6 +86,9 @@ class SettingsRepository(private val context: Context) {
             keepScreenAwake = prefs[Keys.KEEP_SCREEN_AWAKE] ?: false,
             preferredQuality = VideoQuality.entries.find { it.name == prefs[Keys.PREFERRED_QUALITY] } ?: VideoQuality.AUTO,
             targetBitrateMbps = prefs[Keys.TARGET_BITRATE_MBPS] ?: 0f,
+            maxConcurrentDownloads = (prefs[Keys.MAX_CONCURRENT_DOWNLOADS] ?: 1).coerceIn(1, 5),
+            sizeStartText = prefs[Keys.SIZE_START] ?: "",
+            sizeEndText = prefs[Keys.SIZE_END] ?: "",
             adMobConfig = AdMobConfig(
                 enabled = prefs[Keys.ADS_ENABLED] ?: true,
                 testMode = prefs[Keys.ADS_TEST_MODE] ?: true,
@@ -141,6 +150,19 @@ class SettingsRepository(private val context: Context) {
         context.vodGrabDataStore.edit {
             it[Keys.PREFERRED_QUALITY] = quality.name
             it[Keys.TARGET_BITRATE_MBPS] = bitrateMbps.coerceIn(0f, 30f)
+        }
+    }
+
+    suspend fun setMaxConcurrentDownloads(limit: Int) {
+        context.vodGrabDataStore.edit {
+            it[Keys.MAX_CONCURRENT_DOWNLOADS] = limit.coerceIn(1, 5)
+        }
+    }
+
+    suspend fun setSizeCutRange(startText: String, endText: String) {
+        context.vodGrabDataStore.edit {
+            it[Keys.SIZE_START] = startText.trim()
+            it[Keys.SIZE_END] = endText.trim()
         }
     }
 

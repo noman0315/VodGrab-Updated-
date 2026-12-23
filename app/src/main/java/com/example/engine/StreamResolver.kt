@@ -4,6 +4,7 @@ import android.content.Context
 import com.example.data.ClipItem
 import com.example.data.MediaPreviewInfo
 import com.example.data.PlatformType
+import com.example.data.StreamQualityOption
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
@@ -50,13 +51,96 @@ class StreamResolver(private val context: Context? = null) {
             require(url.startsWith("http://") || url.startsWith("https://")) {
                 "Please enter a valid http:// or https:// URL."
             }
-            when (detectPlatform(url)) {
+            val rawInfo = when (detectPlatform(url)) {
                 PlatformType.TWITCH -> resolveTwitch(url)
                 PlatformType.KICK -> resolveKick(url)
                 PlatformType.HLS -> resolveDirectOrHls(url, PlatformType.HLS)
                 PlatformType.DIRECT -> resolveDirectOrHls(url, PlatformType.DIRECT)
             }
+            enrichWithQualityOptions(rawInfo)
         }
+    }
+
+    private fun enrichWithQualityOptions(info: MediaPreviewInfo): MediaPreviewInfo {
+        val streamUrl = info.streamUrl?.trim().orEmpty()
+        if (streamUrl.isBlank()) return info
+
+        val lower = streamUrl.lowercase(Locale.US)
+        val isHls = info.platform == PlatformType.HLS ||
+            lower.contains(".m3u8") ||
+            lower.contains("format=m3u8") ||
+            lower.contains("usher.ttvnw.net") ||
+            lower.contains("live-video.net/api/video/v1")
+
+        if (isHls) {
+            val variants = fetchHlsQualityOptions(streamUrl, info.platform, info.durationSeconds)
+            if (variants.isNotEmpty()) {
+                val top = variants.first()
+                val estSize = if (top.estimatedSizeBytes > 0L) top.estimatedSizeBytes else info.estimatedSizeBytes
+                return info.copy(
+                    resolution = top.label,
+                    estimatedSizeBytes = estSize,
+                    qualityOptions = variants,
+                    isValidated = true
+                )
+            }
+        }
+
+        val fallbackOption = StreamQualityOption(
+            id = "direct_source",
+            label = info.resolution.ifBlank { "Source" },
+            height = Regex("(\\d{3,4})p").find(info.resolution)?.groupValues?.getOrNull(1)?.toIntOrNull() ?: 0,
+            bandwidthBps = if (info.durationSeconds > 0L && info.estimatedSizeBytes > 0L) {
+                (info.estimatedSizeBytes * 8L) / info.durationSeconds
+            } else 0L,
+            estimatedSizeBytes = info.estimatedSizeBytes,
+            playlistUrl = streamUrl,
+            fps = if (info.resolution.contains("60")) 60 else 0
+        )
+        return info.copy(
+            qualityOptions = listOf(fallbackOption),
+            isValidated = true
+        )
+    }
+
+    private fun fetchHlsQualityOptions(
+        masterUrl: String,
+        platform: PlatformType,
+        durationSeconds: Long
+    ): List<StreamQualityOption> {
+        val headersToTry = listOf(true, false)
+        for (includeOrigin in headersToTry) {
+            val reqBuilder = Request.Builder()
+                .url(masterUrl)
+                .header("User-Agent", KickWebResolver.CHROME_UA)
+                .header("Accept", "*/*")
+            if (includeOrigin) {
+                when (platform) {
+                    PlatformType.KICK -> {
+                        reqBuilder.header("Origin", "https://kick.com")
+                        reqBuilder.header("Referer", "https://kick.com/")
+                    }
+                    PlatformType.TWITCH -> {
+                        reqBuilder.header("Origin", "https://www.twitch.tv")
+                        reqBuilder.header("Referer", "https://www.twitch.tv/")
+                    }
+                    else -> {}
+                }
+            }
+            if (masterUrl.contains("kick.com", ignoreCase = true)) {
+                KickWebResolver.getKickCookies()?.let { reqBuilder.header("Cookie", it) }
+            }
+            val parsed = runCatching {
+                client.newCall(reqBuilder.build()).execute().use { resp ->
+                    if (!resp.isSuccessful) return@use emptyList()
+                    val body = resp.body?.string().orEmpty().removePrefix("\uFEFF")
+                    if (!body.contains("#EXT-X-STREAM-INF")) return@use emptyList()
+                    DownloadRules.parseHlsMasterVariants(masterUrl, body, durationSeconds)
+                }
+            }.getOrDefault(emptyList())
+            if (parsed.isNotEmpty()) return parsed
+        }
+        return emptyList()
     }
 
     suspend fun fetchChannelClips(

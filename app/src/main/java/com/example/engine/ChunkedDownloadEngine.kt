@@ -97,11 +97,16 @@ class ChunkedDownloadEngine(private val context: Context) {
         maxPartSizeMb: Int,
         timeStartText: String,
         timeEndText: String,
+        sizeStartText: String = "",
+        sizeEndText: String = "",
         segmentDurationSeconds: Int,
         durationSeconds: Long,
         instantTempCleanup: Boolean,
         preferredQuality: VideoQuality = VideoQuality.AUTO,
         targetBitrateMbps: Float = 0f,
+        exactVariantUrl: String? = null,
+        exactQualityLabel: String? = null,
+        strictTargetBitrate: Boolean = false,
         resumeExisting: Boolean = false,
         isPaused: () -> Boolean,
         onPartSaved: suspend (SavedPartInfo) -> Unit,
@@ -126,16 +131,20 @@ class ChunkedDownloadEngine(private val context: Context) {
             if (isHls) {
                 downloadHlsWithSplitting(
                     jobId = jobId,
-                    playlistUrl = cleanUrl,
+                    playlistUrl = exactVariantUrl?.takeIf { it.isNotBlank() } ?: cleanUrl,
                     title = title,
                     cutMode = cutMode,
                     maxPartSizeMb = maxPartSizeMb,
                     timeStartText = timeStartText,
                     timeEndText = timeEndText,
+                    sizeStartText = sizeStartText,
+                    sizeEndText = sizeEndText,
                     segmentDurationSeconds = segmentDurationSeconds,
                     instantTempCleanup = instantTempCleanup,
                     preferredQuality = preferredQuality,
-                    targetBitrateMbps = targetBitrateMbps,
+                    targetBitrateMbps = if (!exactVariantUrl.isNullOrBlank()) 0f else targetBitrateMbps,
+                    forcedQualityLabel = exactQualityLabel,
+                    strictTargetBitrate = strictTargetBitrate && exactVariantUrl.isNullOrBlank(),
                     existingCheckpoint = existingCp,
                     isPaused = isPaused,
                     onPartSaved = onPartSaved,
@@ -144,12 +153,14 @@ class ChunkedDownloadEngine(private val context: Context) {
             } else {
                 downloadDirectWithSplitting(
                     jobId = jobId,
-                    downloadUrl = downloadUrl,
+                    downloadUrl = cleanUrl,
                     title = title,
                     cutMode = cutMode,
                     maxPartSizeMb = maxPartSizeMb,
                     timeStartText = timeStartText,
                     timeEndText = timeEndText,
+                    sizeStartText = sizeStartText,
+                    sizeEndText = sizeEndText,
                     segmentDurationSeconds = segmentDurationSeconds,
                     durationSeconds = durationSeconds,
                     instantTempCleanup = instantTempCleanup,
@@ -200,10 +211,14 @@ class ChunkedDownloadEngine(private val context: Context) {
         maxPartSizeMb: Int,
         timeStartText: String,
         timeEndText: String,
+        sizeStartText: String,
+        sizeEndText: String,
         segmentDurationSeconds: Int,
         instantTempCleanup: Boolean,
         preferredQuality: VideoQuality,
         targetBitrateMbps: Float,
+        forcedQualityLabel: String?,
+        strictTargetBitrate: Boolean,
         existingCheckpoint: DownloadCheckpoint?,
         isPaused: () -> Boolean,
         onPartSaved: suspend (SavedPartInfo) -> Unit,
@@ -219,22 +234,22 @@ class ChunkedDownloadEngine(private val context: Context) {
                 if (probeState.segments.isNotEmpty()) {
                     ResolvedHlsVariant(existingCheckpoint.mediaPlaylistUrl, savedLabel)
                 } else {
-                    resolveBestMediaPlaylist(playlistUrl, preferredQuality, targetBitrateMbps)
+                    resolveBestMediaPlaylist(playlistUrl, preferredQuality, targetBitrateMbps, strictTargetBitrate)
                 }
             }.getOrElse {
-                resolveBestMediaPlaylist(playlistUrl, preferredQuality, targetBitrateMbps)
+                resolveBestMediaPlaylist(playlistUrl, preferredQuality, targetBitrateMbps, strictTargetBitrate)
             }
         } else {
-            resolveBestMediaPlaylist(playlistUrl, preferredQuality, targetBitrateMbps)
+            resolveBestMediaPlaylist(playlistUrl, preferredQuality, targetBitrateMbps, strictTargetBitrate)
         }
 
         val mediaPlaylistUrl = resolvedVariant.url
-        val qualityLabel = resolvedVariant.label.ifBlank { null }
+        val qualityLabel = forcedQualityLabel?.takeIf { it.isNotBlank() } ?: resolvedVariant.label.ifBlank { null }
 
         var initialPlaylist = fetchHlsPlaylistState(mediaPlaylistUrl)
         if (initialPlaylist.segments.isEmpty()) {
             delay(1_200L)
-            val retryVariant = resolveBestMediaPlaylist(playlistUrl, preferredQuality, targetBitrateMbps)
+            val retryVariant = resolveBestMediaPlaylist(playlistUrl, preferredQuality, targetBitrateMbps, strictTargetBitrate)
             initialPlaylist = fetchHlsPlaylistState(retryVariant.url)
         }
         require(initialPlaylist.segments.isNotEmpty()) {
@@ -252,9 +267,16 @@ class ChunkedDownloadEngine(private val context: Context) {
         val maxPartBytes = maxPartSizeMb.coerceAtLeast(1) * 1024L * 1024L
         val splitSeconds = segmentDurationSeconds.coerceAtLeast(0).toDouble()
 
-        val initialTargetSegments = if (!isLiveStream && cutMode == CutMode.TIME) {
-            val startSec = (Formatters.parseTimeToSeconds(timeStartText) ?: 0L).toDouble()
-            val endSec = (Formatters.parseTimeToSeconds(timeEndText) ?: Double.MAX_VALUE.toLong()).toDouble()
+        val rangePair = DownloadRules.parseRangeSeconds(
+            cutMode = cutMode,
+            timeStartText = timeStartText,
+            timeEndText = timeEndText,
+            sizeStartText = sizeStartText,
+            sizeEndText = sizeEndText
+        )
+        val initialTargetSegments = if (!isLiveStream && rangePair != null) {
+            val startSec = (rangePair.first ?: 0L).toDouble()
+            val endSec = rangePair.second?.toDouble() ?: Double.MAX_VALUE
             var elapsed = 0.0
             val filtered = mutableListOf<HlsSegment>()
             for (seg in initialPlaylist.segments) {
@@ -877,6 +899,7 @@ class ChunkedDownloadEngine(private val context: Context) {
         masterUrl: String,
         preferredQuality: VideoQuality,
         targetBitrateMbps: Float,
+        strictTargetBitrate: Boolean = false,
         depth: Int = 0
     ): ResolvedHlsVariant {
         if (depth >= 3) return ResolvedHlsVariant(masterUrl, "")
@@ -885,86 +908,45 @@ class ChunkedDownloadEngine(private val context: Context) {
             return ResolvedHlsVariant(masterUrl, "")
         }
 
-        val variants = mutableListOf<HlsVariant>()
-        val lines = body.lineSequence().map { it.trim() }.toList()
-        for (i in lines.indices) {
-            val line = lines[i]
-            if (line.startsWith("#EXT-X-STREAM-INF")) {
-                val bw = Regex("AVERAGE-BANDWIDTH=(\\d+)").find(line)?.groupValues?.getOrNull(1)?.toLongOrNull()
-                    ?: Regex("BANDWIDTH=(\\d+)").find(line)?.groupValues?.getOrNull(1)?.toLongOrNull()
-                    ?: 0L
-                val resHeight = Regex("RESOLUTION=\\d+x(\\d+)").find(line)?.groupValues?.getOrNull(1)?.toIntOrNull()
-                    ?: Regex("(\\d{3,4})p").find(line)?.groupValues?.getOrNull(1)?.toIntOrNull()
-                    ?: 0
-                val nextUrl = lines.drop(i + 1).firstOrNull { it.isNotBlank() && !it.startsWith("#") }
-                if (nextUrl != null) {
-                    variants.add(
-                        HlsVariant(
-                            url = resolveRelativeUrl(masterUrl, nextUrl),
-                            height = resHeight,
-                            bandwidthBps = bw
-                        )
-                    )
-                }
-            }
-        }
+        val variants = DownloadRules.parseHlsMasterVariants(masterUrl, body, durationSeconds = 0L)
         if (variants.isEmpty()) return ResolvedHlsVariant(masterUrl, "")
 
-        val chosen = pickPreferredVariant(variants, preferredQuality, targetBitrateMbps)
+        val match = DownloadRules.matchBitrateVariant(variants, preferredQuality, targetBitrateMbps)
+        val chosen = when (match) {
+            is BitrateMatchResult.ExactMatch -> match.variant
+            is BitrateMatchResult.NoBitrateFilter -> match.variant
+            is BitrateMatchResult.Unavailable -> {
+                if (strictTargetBitrate) {
+                    throw BitrateUnavailableException(
+                        requestedMbps = match.requestedMbps,
+                        activeOptions = match.activeOptions,
+                        message = match.message
+                    )
+                }
+                match.closestOption
+            }
+        }
+
         val label = buildString {
-            if (chosen.height > 0) append("${chosen.height}p")
-            if (chosen.bandwidthBps > 0L) {
-                if (isNotEmpty()) append(" • ")
+            append(chosen.label)
+            if (chosen.bandwidthBps > 0L && !chosen.label.contains("Mbps")) {
+                append(" • ")
                 append(String.format(Locale.US, "%.1f Mbps", chosen.bandwidthBps / 1_000_000.0))
             }
         }
 
-        return if (chosen.url != masterUrl) {
-            val deeper = resolveBestMediaPlaylist(chosen.url, preferredQuality, targetBitrateMbps, depth + 1)
+        return if (chosen.playlistUrl != masterUrl) {
+            val deeper = resolveBestMediaPlaylist(
+                masterUrl = chosen.playlistUrl,
+                preferredQuality = preferredQuality,
+                targetBitrateMbps = 0f,
+                strictTargetBitrate = false,
+                depth = depth + 1
+            )
             if (deeper.label.isBlank()) ResolvedHlsVariant(deeper.url, label) else deeper
         } else {
-            ResolvedHlsVariant(chosen.url, label)
+            ResolvedHlsVariant(chosen.playlistUrl, label)
         }
-    }
-
-    private fun pickPreferredVariant(
-        variants: List<HlsVariant>,
-        preferredQuality: VideoQuality,
-        targetBitrateMbps: Float
-    ): HlsVariant {
-        // 1. Resolution match
-        val resPool: List<HlsVariant> = if (preferredQuality == VideoQuality.AUTO) {
-            val maxH = variants.maxOfOrNull { it.height } ?: 0
-            if (maxH > 0) variants.filter { it.height == maxH } else variants
-        } else {
-            val targetH = preferredQuality.maxHeight
-            val exact = variants.filter { it.height == targetH }
-            if (exact.isNotEmpty()) {
-                exact
-            } else {
-                val lowerOrEqual = variants.filter { it.height in 1..targetH }
-                if (lowerOrEqual.isNotEmpty()) {
-                    val closestH = lowerOrEqual.maxOf { it.height }
-                    lowerOrEqual.filter { it.height == closestH }
-                } else {
-                    variants.minByOrNull { abs(it.height - targetH) }?.let { closest ->
-                        variants.filter { it.height == closest.height }
-                    } ?: variants
-                }
-            }
-        }
-
-        // 2. Bitrate match within the chosen resolution pool
-        if (targetBitrateMbps > 0f) {
-            val targetBps = (targetBitrateMbps * 1_000_000f).toLong()
-            val underCap = resPool.filter { it.bandwidthBps in 1..targetBps }
-            if (underCap.isNotEmpty()) {
-                return underCap.maxBy { it.bandwidthBps }
-            }
-            return resPool.minByOrNull { abs(it.bandwidthBps - targetBps) } ?: resPool.first()
-        }
-
-        return resPool.maxByOrNull { it.bandwidthBps } ?: variants.first()
     }
 
     private suspend fun fetchHlsPlaylistState(mediaPlaylistUrl: String): HlsPlaylistState {
@@ -1025,6 +1007,8 @@ class ChunkedDownloadEngine(private val context: Context) {
         maxPartSizeMb: Int,
         timeStartText: String,
         timeEndText: String,
+        sizeStartText: String,
+        sizeEndText: String,
         segmentDurationSeconds: Int,
         durationSeconds: Long,
         instantTempCleanup: Boolean,
@@ -1038,13 +1022,20 @@ class ChunkedDownloadEngine(private val context: Context) {
         val totalLength = probe.contentLength.takeIf { it > 0L } ?: existingCheckpoint?.totalLength ?: 0L
         val supportsRange = probe.acceptRanges
 
-        val ranges: List<Pair<Long, Long>> = buildByteRanges(
+        val rangePair = DownloadRules.parseRangeSeconds(
+            cutMode = cutMode,
+            timeStartText = timeStartText,
+            timeEndText = timeEndText,
+            sizeStartText = sizeStartText,
+            sizeEndText = sizeEndText
+        )
+        val ranges: List<Pair<Long, Long>> = DownloadRules.buildDirectByteRanges(
             totalLength = totalLength,
             supportsRange = supportsRange,
             cutMode = cutMode,
             maxPartSizeBytes = maxPartSizeMb.coerceAtLeast(1) * 1024L * 1024L,
-            timeStartText = timeStartText,
-            timeEndText = timeEndText,
+            startSec = rangePair?.first,
+            endSec = rangePair?.second,
             segmentDurationSeconds = segmentDurationSeconds,
             durationSeconds = durationSeconds
         )
@@ -1291,65 +1282,7 @@ class ChunkedDownloadEngine(private val context: Context) {
         }.getOrDefault(RemoteProbe(0L, false))
     }
 
-    private fun buildByteRanges(
-        totalLength: Long,
-        supportsRange: Boolean,
-        cutMode: CutMode,
-        maxPartSizeBytes: Long,
-        timeStartText: String,
-        timeEndText: String,
-        segmentDurationSeconds: Int,
-        durationSeconds: Long
-    ): List<Pair<Long, Long>> {
-        if (!supportsRange || totalLength <= 0L || cutMode == CutMode.NONE) {
-            return listOf(-1L to -1L)
-        }
-        return when (cutMode) {
-            CutMode.SIZE -> {
-                val list = mutableListOf<Pair<Long, Long>>()
-                var start = 0L
-                while (start < totalLength) {
-                    val end = (start + maxPartSizeBytes - 1L).coerceAtMost(totalLength - 1L)
-                    list.add(start to end)
-                    start = end + 1L
-                }
-                list
-            }
-            CutMode.TIME -> {
-                if (durationSeconds <= 0L) {
-                    listOf(0L to totalLength - 1L)
-                } else {
-                    val startSec = (Formatters.parseTimeToSeconds(timeStartText) ?: 0L)
-                        .coerceIn(0L, durationSeconds)
-                    val endSec = (Formatters.parseTimeToSeconds(timeEndText) ?: durationSeconds)
-                        .coerceIn(startSec + 1L, durationSeconds)
-                    val rangeStartByte = ((startSec.toDouble() / durationSeconds) * totalLength).toLong()
-                        .coerceIn(0L, totalLength - 1L)
-                    val rangeEndByte = ((endSec.toDouble() / durationSeconds) * totalLength).toLong()
-                        .coerceIn(rangeStartByte, totalLength - 1L)
-
-                    val stepSec = segmentDurationSeconds.toLong()
-                    if (stepSec > 0L && (endSec - startSec) > stepSec) {
-                        val list = mutableListOf<Pair<Long, Long>>()
-                        var cursorSec = startSec
-                        while (cursorSec < endSec) {
-                            val nextSec = (cursorSec + stepSec).coerceAtMost(endSec)
-                            val bStart = ((cursorSec.toDouble() / durationSeconds) * totalLength).toLong()
-                                .coerceIn(rangeStartByte, rangeEndByte)
-                            val bEnd = ((nextSec.toDouble() / durationSeconds) * totalLength).toLong()
-                                .coerceIn(bStart, rangeEndByte)
-                            list.add(bStart to bEnd)
-                            cursorSec = nextSec
-                        }
-                        list
-                    } else {
-                        listOf(rangeStartByte to rangeEndByte)
-                    }
-                }
-            }
-            CutMode.NONE -> listOf(0L to totalLength - 1L)
-        }
-    }
+    // Byte range slicing lives in DownloadRules.buildDirectByteRanges for unit testability.
 
     private fun savePartToMediaStore(tempFile: File, displayName: String, mimeType: String): String {
         val resolver = context.contentResolver

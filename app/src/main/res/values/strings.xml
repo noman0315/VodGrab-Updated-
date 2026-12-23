@@ -23,8 +23,9 @@
     <string name="hero_subtitle">Supports Twitch VODs, Kick streams, clips, and direct MP4/HLS URLs with instant temp-file cleanup after every part.</string>
     <string name="url_input_label">Stream, VOD, or Clip URL</string>
     <string name="url_input_placeholder">https://twitch.tv/videos/... or https://kick.com/...</string>
+    <string name="hero_version_badge">v1.1</string>
     <string name="action_paste">Paste</string>
-    <string name="action_preview">Preview</string>
+    <string name="action_preview">Validate</string>
     <string name="action_download">Download Now</string>
     <string name="auto_download_label">Auto-download on paste</string>
     <string name="auto_download_desc">Immediately resolves and queues any valid link pasted or shared.</string>
@@ -66,6 +67,13 @@
     <string name="queue_keep_awake_active_on">Screen stays awake for %1$d active download(s)</string>
     <string name="queue_keep_awake_idle_on">Ready — screen stays awake once downloads start</string>
     <string name="queue_keep_awake_off">Tap ON so your screen never sleeps during big queues</string>
+    <string name="queue_limit_title">Simultaneous Downloads</string>
+    <string name="queue_limit_subtitle">Run 1 to 5 downloads at once (Max 5). Extra links wait in queue automatically.</string>
+    <string name="size_range_label">Optional Start / End Range</string>
+    <string name="size_range_hint">Leave blank to split the entire video by size.</string>
+    <string name="preview_validated_badge">VALIDATED</string>
+    <string name="preview_choose_quality">Choose Quality &amp; Size</string>
+    <string name="preview_bitrate_notice_title">Target Bitrate Not Available</string>
 
     <!-- Engine / yt-dlp Updates -->
     <string name="engine_title">yt-dlp Engine Optimizer</string>

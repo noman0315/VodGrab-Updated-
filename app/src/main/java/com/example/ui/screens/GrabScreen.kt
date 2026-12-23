@@ -95,6 +95,8 @@ fun GrabScreen(
     onToggleKeepScreenAwake: (Boolean) -> Unit,
     onOpenEngine: () -> Unit,
     onUpdateQualityBitrate: (VideoQuality, Float) -> Unit,
+    onUpdateMaxConcurrent: (Int) -> Unit,
+    onUpdateSizeCutRange: (String, String) -> Unit,
     onUpdateCut: (CutMode, Int, String, String, Int) -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -169,6 +171,20 @@ fun GrabScreen(
                                 color = ElectricCyan,
                                 fontWeight = FontWeight.Bold
                             )
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Box(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(50))
+                                    .background(ReclaimedEmerald.copy(alpha = 0.2f))
+                                    .padding(horizontal = 6.dp, vertical = 1.dp)
+                            ) {
+                                Text(
+                                    text = stringResource(R.string.hero_version_badge),
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = ReclaimedEmerald,
+                                    fontWeight = FontWeight.Bold
+                                )
+                            }
                         }
                         Surface(
                             onClick = onOpenEngine,
@@ -592,6 +608,63 @@ fun GrabScreen(
                                 modifier = Modifier.fillMaxWidth(),
                                 shape = RoundedCornerShape(12.dp)
                             )
+                            Spacer(modifier = Modifier.height(12.dp))
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    text = stringResource(R.string.size_range_label),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                                if (settings.sizeStartText.isNotBlank() || settings.sizeEndText.isNotBlank()) {
+                                    Text(
+                                        text = "Clear",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = ElectricCyan,
+                                        modifier = Modifier
+                                            .clickable { onUpdateSizeCutRange("", "") }
+                                            .padding(horizontal = 8.dp, vertical = 4.dp)
+                                            .testTag("size_range_clear_button")
+                                    )
+                                }
+                            }
+                            Spacer(modifier = Modifier.height(6.dp))
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                OutlinedTextField(
+                                    value = settings.sizeStartText,
+                                    onValueChange = { onUpdateSizeCutRange(it, settings.sizeEndText) },
+                                    label = { Text(stringResource(R.string.cut_time_start)) },
+                                    placeholder = { Text("00:00:00") },
+                                    singleLine = true,
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .testTag("size_cut_start_input"),
+                                    shape = RoundedCornerShape(12.dp)
+                                )
+                                OutlinedTextField(
+                                    value = settings.sizeEndText,
+                                    onValueChange = { onUpdateSizeCutRange(settings.sizeStartText, it) },
+                                    label = { Text(stringResource(R.string.cut_time_end)) },
+                                    placeholder = { Text("End") },
+                                    singleLine = true,
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .testTag("size_cut_end_input"),
+                                    shape = RoundedCornerShape(12.dp)
+                                )
+                            }
+                            Spacer(modifier = Modifier.height(4.dp))
+                            Text(
+                                text = stringResource(R.string.size_range_hint),
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
                         }
                     }
 
@@ -747,6 +820,54 @@ fun GrabScreen(
                         onCheckedChange = onToggleKeepScreenAwake,
                         testTag = "keep_screen_awake_checkbox"
                     )
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(1.dp)
+                            .background(ObsidianBorder)
+                    )
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text(
+                            text = "${stringResource(R.string.queue_limit_title)} (Max 5)",
+                            style = MaterialTheme.typography.titleSmall,
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                        Text(
+                            text = stringResource(R.string.queue_limit_subtitle),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            (1..5).forEach { count ->
+                                val selected = settings.maxConcurrentDownloads == count
+                                Surface(
+                                    onClick = { onUpdateMaxConcurrent(count) },
+                                    shape = RoundedCornerShape(10.dp),
+                                    color = if (selected) ElectricCyan.copy(alpha = 0.2f) else ObsidianSurfaceVariant,
+                                    border = androidx.compose.foundation.BorderStroke(
+                                        1.dp,
+                                        if (selected) ElectricCyan else ObsidianBorder
+                                    ),
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .height(48.dp)
+                                        .testTag("grab_queue_limit_$count")
+                                ) {
+                                    Box(contentAlignment = Alignment.Center) {
+                                        Text(
+                                            text = "$count",
+                                            style = MaterialTheme.typography.labelLarge,
+                                            color = if (selected) ElectricCyan else MaterialTheme.colorScheme.onSurface,
+                                            fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
                 }
             }
         }

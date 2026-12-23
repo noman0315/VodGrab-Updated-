@@ -72,7 +72,9 @@ fun QueueScreen(
     downloads: List<DownloadRecord>,
     tempCacheBytes: Long,
     keepScreenAwake: Boolean,
+    maxConcurrentDownloads: Int,
     onToggleKeepScreenAwake: (Boolean) -> Unit,
+    onUpdateMaxConcurrent: (Int) -> Unit,
     onPurgeTemp: () -> Unit,
     onClearFinished: () -> Unit,
     onPreviewRecord: (DownloadRecord) -> Unit,
@@ -93,6 +95,16 @@ fun QueueScreen(
             DownloadStatus.CLEANING_TEMP
         )
     }
+    val runningNowCount = downloads.count {
+        it.status in listOf(
+            DownloadStatus.RESOLVING,
+            DownloadStatus.DOWNLOADING,
+            DownloadStatus.SPLITTING,
+            DownloadStatus.CONVERTING_MP4,
+            DownloadStatus.CLEANING_TEMP
+        )
+    }
+    val waitingCount = downloads.count { it.status == DownloadStatus.QUEUED }
     LazyColumn(
         modifier = modifier.fillMaxSize(),
         contentPadding = PaddingValues(16.dp),
@@ -222,6 +234,77 @@ fun QueueScreen(
                             checkedTrackColor = Color(0xFFC4B5FD)
                         )
                     )
+                }
+            }
+        }
+
+        // Concurrent Download Queue Limit Card (1..5)
+        item {
+            Surface(
+                shape = RoundedCornerShape(18.dp),
+                color = ObsidianSurface,
+                border = androidx.compose.foundation.BorderStroke(1.dp, ObsidianBorder),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("queue_concurrency_card")
+            ) {
+                Column(modifier = Modifier.padding(14.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = stringResource(R.string.queue_limit_title),
+                            style = MaterialTheme.typography.titleSmall,
+                            color = MaterialTheme.colorScheme.onSurface,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(8.dp))
+                                .background(ElectricCyan.copy(alpha = 0.14f))
+                                .padding(horizontal = 8.dp, vertical = 3.dp)
+                        ) {
+                            Text(
+                                text = "Active $runningNowCount/$maxConcurrentDownloads • Wait $waitingCount",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = ElectricCyan,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
+                    }
+                    Spacer(modifier = Modifier.height(8.dp))
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        (1..5).forEach { count ->
+                            val selected = maxConcurrentDownloads == count
+                            Surface(
+                                onClick = { onUpdateMaxConcurrent(count) },
+                                shape = RoundedCornerShape(10.dp),
+                                color = if (selected) ElectricCyan.copy(alpha = 0.2f) else ObsidianSurfaceVariant,
+                                border = androidx.compose.foundation.BorderStroke(
+                                    1.dp,
+                                    if (selected) ElectricCyan else ObsidianBorder
+                                ),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .height(48.dp)
+                                    .testTag("queue_limit_chip_$count")
+                            ) {
+                                Box(contentAlignment = Alignment.Center) {
+                                    Text(
+                                        text = if (count == 1) "1" else "$count",
+                                        style = MaterialTheme.typography.labelLarge,
+                                        color = if (selected) ElectricCyan else MaterialTheme.colorScheme.onSurface,
+                                        fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium
+                                    )
+                                }
+                            }
+                        }
+                    }
                 }
             }
         }

@@ -239,6 +239,8 @@ class MainActivity : ComponentActivity() {
                             onToggleKeepScreenAwake = viewModel::toggleKeepScreenAwake,
                             onOpenEngine = { viewModel.selectTab(MainTab.ENGINE) },
                             onUpdateQualityBitrate = viewModel::updateQualityAndBitrate,
+                            onUpdateMaxConcurrent = viewModel::updateMaxConcurrentDownloads,
+                            onUpdateSizeCutRange = viewModel::updateSizeCutRange,
                             onUpdateCut = viewModel::updateCutSettings,
                             modifier = Modifier.padding(innerPadding)
                         )
@@ -268,7 +270,9 @@ class MainActivity : ComponentActivity() {
                             downloads = downloads,
                             tempCacheBytes = uiState.tempCacheBytes,
                             keepScreenAwake = settings.keepScreenAwake,
+                            maxConcurrentDownloads = settings.maxConcurrentDownloads,
                             onToggleKeepScreenAwake = viewModel::toggleKeepScreenAwake,
+                            onUpdateMaxConcurrent = viewModel::updateMaxConcurrentDownloads,
                             onPurgeTemp = viewModel::purgeTempCache,
                             onClearFinished = viewModel::clearFinishedRecords,
                             onPreviewRecord = viewModel::previewSavedRecord,
@@ -303,8 +307,12 @@ class MainActivity : ComponentActivity() {
                 if (uiState.showPreviewDialog && preview != null) {
                     MediaPreviewDialog(
                         info = preview,
+                        targetBitrateMbps = settings.targetBitrateMbps,
+                        bitrateNotice = uiState.previewBitrateNotice,
                         onDismiss = viewModel::dismissPreview,
-                        onDownloadClick = { viewModel.startDownloadFromPreview(preview) }
+                        onDownloadClick = { selectedOption, transcodeMbps ->
+                            viewModel.startDownloadFromPreview(preview, selectedOption, transcodeMbps)
+                        }
                     )
                 }
 
