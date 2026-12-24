@@ -566,6 +566,7 @@ class VodGrabViewModel(application: Application) : AndroidViewModel(application)
                     exactVariantUrl = config.exactVariantUrl,
                     exactQualityLabel = config.exactQualityLabel,
                     strictTargetBitrate = config.strictTargetBitrate,
+                    initialEstimatedTotalBytes = config.record.estimatedTotalBytes,
                     resumeExisting = config.resumeExisting,
                     isPaused = { pausedJobIds[id] == true },
                     onPartSaved = { savedPart ->
@@ -723,6 +724,7 @@ class VodGrabViewModel(application: Application) : AndroidViewModel(application)
 
     fun retryDownload(record: DownloadRecord) {
         pausedJobIds.remove(record.id)
+        downloadEngine.cancelJobCalls(record.id)
         activeJobs[record.id]?.cancel()
         activeJobs.remove(record.id)
         queuedOrder.remove(record.id)
@@ -808,19 +810,22 @@ class VodGrabViewModel(application: Application) : AndroidViewModel(application)
             }
         } else {
             pausedJobIds[record.id] = true
-            // Release concurrency slot cleanly if waiting or cancel-pause active coroutine
+            // Release concurrency slot & abort active HTTP sockets immediately so other jobs get full speed!
             if (record.status == DownloadStatus.QUEUED) {
                 queuedOrder.remove(record.id)
             }
+            downloadEngine.cancelJobCalls(record.id)
             activeJobs[record.id]?.cancel()
             viewModelScope.launch {
                 dao.update(
                     record.copy(
                         statusName = DownloadStatus.PAUSED.name,
+                        speedBytesPerSec = 0L,
+                        etaSeconds = -1L,
                         updatedAt = System.currentTimeMillis()
                     )
                 )
-                emitMessage("Download paused.")
+                emitMessage("Download paused — bandwidth freed.")
                 dispatchQueuedJobs()
             }
         }
@@ -829,12 +834,15 @@ class VodGrabViewModel(application: Application) : AndroidViewModel(application)
     fun cancelDownload(record: DownloadRecord) {
         pausedJobIds.remove(record.id)
         queuedOrder.remove(record.id)
+        downloadEngine.cancelJobCalls(record.id)
         activeJobs[record.id]?.cancel()
         activeJobs.remove(record.id)
         viewModelScope.launch {
             dao.update(
                 record.copy(
                     statusName = DownloadStatus.CANCELLED.name,
+                    speedBytesPerSec = 0L,
+                    etaSeconds = -1L,
                     errorMessage = if (record.savedBytes > 0L) "Stopped — checkpoint saved. Tap Resume to continue." else "Cancelled by user.",
                     updatedAt = System.currentTimeMillis()
                 )
@@ -849,6 +857,7 @@ class VodGrabViewModel(application: Application) : AndroidViewModel(application)
         pausedJobIds.remove(record.id)
         queuedOrder.remove(record.id)
         jobConfigs.remove(record.id)
+        downloadEngine.cancelJobCalls(record.id)
         activeJobs[record.id]?.cancel()
         activeJobs.remove(record.id)
         downloadEngine.clearJobCheckpoint(record.id)
@@ -1021,6 +1030,7 @@ class VodGrabViewModel(application: Application) : AndroidViewModel(application)
         val ids = activeJobs.keys.toList()
         ids.forEach { id ->
             pausedJobIds.remove(id)
+            downloadEngine.cancelJobCalls(id)
             activeJobs[id]?.cancel()
             activeJobs.remove(id)
         }

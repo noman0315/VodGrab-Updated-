@@ -23,7 +23,8 @@ data class DownloadCheckpoint(
     val downloadedSegmentCount: Int = 0,
     val hasInitMap: Boolean = false,
     val directPartIndex: Int = 0,
-    val totalLength: Long = 0L
+    val totalLength: Long = 0L,
+    val initialSegmentTotal: Int = 0
 )
 
 class DownloadCheckpointStore(context: Context) {
@@ -62,7 +63,8 @@ class DownloadCheckpointStore(context: Context) {
                 downloadedSegmentCount = json.optInt("downloadedSegmentCount", 0).coerceAtLeast(0),
                 hasInitMap = json.optBoolean("hasInitMap", false),
                 directPartIndex = json.optInt("directPartIndex", 0).coerceAtLeast(0),
-                totalLength = json.optLong("totalLength", 0L).coerceAtLeast(0L)
+                totalLength = json.optLong("totalLength", 0L).coerceAtLeast(0L),
+                initialSegmentTotal = json.optInt("initialSegmentTotal", 0).coerceAtLeast(0)
             )
         }.getOrNull()
     }
@@ -84,6 +86,7 @@ class DownloadCheckpointStore(context: Context) {
                 put("hasInitMap", checkpoint.hasInitMap)
                 put("directPartIndex", checkpoint.directPartIndex)
                 put("totalLength", checkpoint.totalLength)
+                put("initialSegmentTotal", checkpoint.initialSegmentTotal)
             }
             val tmp = File(jobDir(checkpoint.jobId), "checkpoint.json.tmp")
             tmp.writeText(json.toString())
@@ -99,7 +102,10 @@ class DownloadCheckpointStore(context: Context) {
         runCatching {
             file.forEachLine { line ->
                 val trimmed = line.trim()
-                if (trimmed.isNotEmpty()) set.add(trimmed)
+                if (trimmed.isNotEmpty()) {
+                    set.add(trimmed)
+                    set.add(DownloadRules.canonicalSegmentKey(trimmed))
+                }
             }
         }
         return set

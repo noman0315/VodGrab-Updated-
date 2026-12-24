@@ -6,6 +6,7 @@ import com.example.data.CutMode
 import com.example.data.VideoQuality
 import com.example.engine.BitrateMatchResult
 import com.example.engine.DownloadRules
+import com.example.engine.DownloadSpeedMeter
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
@@ -197,5 +198,50 @@ class ClipForgeUpdateRulesTest {
         assertEquals(120L to 219L, ranges[0])
         assertEquals(220L to 319L, ranges[1])
         assertEquals(320L to 360L, ranges[2])
+    }
+
+    @Test
+    fun `canonical segment key matches same chunk across rotating cdn hosts and tokens`() {
+        val urlBeforeReload = "https://edge1.live-video.net/vod123/chunked/00042.ts?token=OLD_TOKEN&sig=aaa"
+        val urlAfterReload = "https://edge9.live-video.net/vod123/chunked/00042.ts?token=NEW_TOKEN&sig=bbb"
+        val differentChunk = "https://edge9.live-video.net/vod123/chunked/00043.ts?token=NEW_TOKEN&sig=bbb"
+
+        assertEquals(
+            DownloadRules.canonicalSegmentKey(urlBeforeReload),
+            DownloadRules.canonicalSegmentKey(urlAfterReload)
+        )
+        assertTrue(
+            DownloadRules.canonicalSegmentKey(urlBeforeReload) !=
+                DownloadRules.canonicalSegmentKey(differentChunk)
+        )
+    }
+
+    @Test
+    fun `stable estimated total prevents reload spike from 7_5 GB to 13 GB`() {
+        val lockedEstimate = 7_500_000_000L
+        // Even if a noisy resumed calculation briefly estimates 13 GB, estimate stays bounded near 7.5 GB
+        val stabilized = DownloadRules.computeStableEstimatedTotalBytes(
+            downloadedBytes = 6_500_000_000L,
+            downloadedSegmentCount = 500,
+            totalSegmentCount = 1000,
+            previousLockedEstimate = lockedEstimate
+        )
+        assertTrue("Expected stabilized <= 15% above 7.5GB but got $stabilized", stabilized <= (lockedEstimate * 1.15).toLong())
+        assertTrue("Expected stabilized >= 85% of 7.5GB but got $stabilized", stabilized >= (lockedEstimate * 0.85).toLong())
+    }
+
+    @Test
+    fun `sliding window speed meter recovers rapidly after competing jobs pause`() {
+        val meter = DownloadSpeedMeter(windowMs = 2_000L)
+        // Slow period: 1 MB/s while competing downloads ran
+        meter.record(nowMs = 1_000L, bytesDelta = 1_000_000L)
+        meter.record(nowMs = 2_000L, bytesDelta = 1_000_000L)
+        val slowSpeed = meter.record(nowMs = 3_000L, bytesDelta = 1_000_000L)
+        assertTrue("Expected slow speed around 1 MB/s, got $slowSpeed", slowSpeed < 2_500_000L)
+
+        // Competing jobs paused -> throughput jumps to 10 MB/s
+        meter.record(nowMs = 4_500L, bytesDelta = 15_000_000L)
+        val fastSpeed = meter.record(nowMs = 5_500L, bytesDelta = 10_000_000L)
+        assertTrue("Expected fast speed recovery > 6 MB/s, got $fastSpeed", fastSpeed > 6_000_000L)
     }
 }

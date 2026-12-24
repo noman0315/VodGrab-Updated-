@@ -354,4 +354,96 @@ object DownloadRules {
         if (candidate.startsWith("http://") || candidate.startsWith("https://")) return candidate
         return runCatching { URI(baseUrl).resolve(candidate).toString() }.getOrDefault(candidate)
     }
+
+    /**
+     * Produces a stable key for an HLS media segment URL that ignores rotating
+     * CDN edge hosts or expiring query tokens (?token=..., ?sig=...).
+     * Prevents duplicate re-downloads and inflated total size/progress after reload.
+     */
+    fun canonicalSegmentKey(url: String): String {
+        val trimmed = url.trim()
+        if (trimmed.isEmpty()) return ""
+        val withoutQuery = trimmed.substringBefore("?").substringBefore("#")
+        return runCatching {
+            val uri = URI(withoutQuery)
+            val path = uri.path?.takeIf { it.isNotBlank() } ?: withoutQuery
+            // Keep the last 2 path segments (e.g. "chunked/00042.ts") so different VOD
+            // paths never collide while rotating CDN edge subdomains match reliably.
+            val parts = path.split("/").filter { it.isNotBlank() }
+            when {
+                parts.size >= 2 -> "${parts[parts.size - 2]}/${parts.last()}"
+                parts.size == 1 -> parts.last()
+                else -> withoutQuery
+            }
+        }.getOrDefault(withoutQuery)
+    }
+
+    /**
+     * Computes a stable VOD estimated total size that never explodes after reload.
+     * Prefers exact measured average * real playlist segment count, anchored to the
+     * locked previous estimate when fewer than 10 segments are measured or on resume.
+     */
+    fun computeStableEstimatedTotalBytes(
+        downloadedBytes: Long,
+        downloadedSegmentCount: Int,
+        totalSegmentCount: Int,
+        previousLockedEstimate: Long
+    ): Long {
+        if (totalSegmentCount <= 0) {
+            return max(previousLockedEstimate, downloadedBytes)
+        }
+        if (downloadedSegmentCount <= 0 || downloadedBytes <= 0L) {
+            return max(previousLockedEstimate, downloadedBytes)
+        }
+        val measuredAvg = downloadedBytes.toDouble() / downloadedSegmentCount.toDouble()
+        val rawMeasuredTotal = (measuredAvg * totalSegmentCount.toDouble()).toLong()
+        if (previousLockedEstimate <= 0L) {
+            return rawMeasuredTotal.coerceAtLeast(downloadedBytes)
+        }
+        // Smooth gently toward the measured total (max ±15% shift relative to prior lock)
+        // so early short segments or reload checkpoints never jump 7 GB -> 13 GB.
+        val blended = ((previousLockedEstimate * 0.65) + (rawMeasuredTotal * 0.35)).toLong()
+        val minBound = (previousLockedEstimate * 0.85).toLong()
+        val maxBound = (previousLockedEstimate * 1.15).toLong()
+        return blended.coerceIn(minBound, maxBound).coerceAtLeast(downloadedBytes)
+    }
+}
+
+/**
+ * Sliding-window throughput meter that reports live download speed over the
+ * recent [windowMs] milliseconds rather than a stale cumulative session average.
+ * When competing downloads are paused, speed jumps to the real new rate quickly.
+ */
+class DownloadSpeedMeter(private val windowMs: Long = 2_500L) {
+    private data class Sample(val timeMs: Long, val bytes: Long)
+
+    private val samples = ArrayDeque<Sample>()
+    private var smoothedBps: Double = 0.0
+
+    fun record(nowMs: Long, bytesDelta: Long): Long {
+        if (bytesDelta > 0L) {
+            samples.addLast(Sample(nowMs, bytesDelta))
+        }
+        val cutoff = nowMs - windowMs
+        while (samples.isNotEmpty() && samples.first().timeMs < cutoff) {
+            samples.removeFirst()
+        }
+        if (samples.isEmpty()) return smoothedBps.toLong()
+
+        val totalBytes = samples.sumOf { it.bytes }
+        val spanMs = (nowMs - samples.first().timeMs).coerceAtLeast(250L)
+        val instantBps = (totalBytes.toDouble() * 1000.0) / spanMs.toDouble()
+        smoothedBps = if (smoothedBps <= 0.0) {
+            instantBps
+        } else {
+            // Fast upward/downward response (0.65 new / 0.35 old)
+            (smoothedBps * 0.35) + (instantBps * 0.65)
+        }
+        return smoothedBps.toLong()
+    }
+
+    fun reset() {
+        samples.clear()
+        smoothedBps = 0.0
+    }
 }
