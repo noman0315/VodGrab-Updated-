@@ -568,6 +568,7 @@ class VodGrabViewModel(application: Application) : AndroidViewModel(application)
                     strictTargetBitrate = config.strictTargetBitrate,
                     initialEstimatedTotalBytes = config.record.estimatedTotalBytes,
                     resumeExisting = config.resumeExisting,
+                    activeJobCountProvider = { activeJobs.size.coerceAtLeast(1) },
                     isPaused = { pausedJobIds[id] == true },
                     onPartSaved = { savedPart ->
                         savedPartsForTranscode.add(savedPart)

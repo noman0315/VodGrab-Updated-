@@ -122,14 +122,11 @@ jobs:
         if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: ${{ startsWith(github.ref, 'refs/tags/') && github.ref_name || 'latest' }}
-          name: ${{ startsWith(github.ref, 'refs/tags/') && format('ClipForge {0}', github.ref_name) || 'ClipForge Latest Build' }}
-          body: |
-            Automated Android APK build for **ClipForge**.
-
-            Download `${{ steps.build_apk.outputs.apk_name }}` below and install it on your Android device.
+          tag_name: ${{ startsWith(github.ref, 'refs/tags/') && github.ref_name || 'v1.1' }}
+          name: ${{ startsWith(github.ref, 'refs/tags/') && format('ClipForge {0}', github.ref_name) || 'ClipForge v1.1' }}
+          body_path: RELEASE_NOTES.md
           files: ${{ steps.build_apk.outputs.apk_path }}
-          prerelease: ${{ !startsWith(github.ref, 'refs/tags/') }}
+          prerelease: false
           draft: false
           make_latest: "true"
         env:

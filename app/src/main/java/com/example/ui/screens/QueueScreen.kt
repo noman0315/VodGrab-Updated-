@@ -528,20 +528,22 @@ private fun DownloadRecordCard(
                     trackColor = ObsidianSurfaceVariant
                 )
                 Spacer(modifier = Modifier.height(6.dp))
+                val pctInt = (record.progress.coerceIn(0f, 1f) * 100f).toInt()
                 val downloadedText = Formatters.formatBytes(record.savedBytes)
                 val estimateText = if (record.estimatedTotalBytes > 0L) {
                     " / ~${Formatters.formatBytes(record.estimatedTotalBytes)}"
                 } else {
                     ""
                 }
-                val speedText = if (record.speedBytesPerSec > 0L && !isPaused) {
-                    "${Formatters.formatBytes(record.speedBytesPerSec)}/s"
-                } else if (isPaused) {
-                    "Paused"
-                } else {
-                    "Calculating..."
+                val speedText = when {
+                    isPaused -> "Paused"
+                    record.status == DownloadStatus.QUEUED -> "Waiting slot"
+                    record.speedBytesPerSec > 0L -> "${Formatters.formatBytes(record.speedBytesPerSec)}/s"
+                    record.savedBytes > 0L && record.progress > 0f -> "Resuming…"
+                    record.status == DownloadStatus.RESOLVING -> "Connecting…"
+                    else -> "Measuring…"
                 }
-                val etaText = if (record.etaSeconds >= 0L && !isPaused) {
+                val etaText = if (record.etaSeconds > 0L && !isPaused && record.speedBytesPerSec > 0L) {
                     "ETA ${Formatters.formatDuration(record.etaSeconds)}"
                 } else {
                     ""
@@ -554,7 +556,7 @@ private fun DownloadRecordCard(
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Text(
-                        text = "$downloadedText$estimateText",
+                        text = if (pctInt > 0) "$pctInt% • $downloadedText$estimateText" else "$downloadedText$estimateText",
                         style = MaterialTheme.typography.labelMedium,
                         color = ElectricCyan,
                         fontWeight = FontWeight.SemiBold

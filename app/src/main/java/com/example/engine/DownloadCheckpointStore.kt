@@ -24,7 +24,10 @@ data class DownloadCheckpoint(
     val hasInitMap: Boolean = false,
     val directPartIndex: Int = 0,
     val totalLength: Long = 0L,
-    val initialSegmentTotal: Int = 0
+    val initialSegmentTotal: Int = 0,
+    val rawDownloadedBytes: Long = 0L,
+    val lastSegmentKey: String = "",
+    val playlistHasEndList: Boolean = false
 )
 
 class DownloadCheckpointStore(context: Context) {
@@ -36,6 +39,8 @@ class DownloadCheckpointStore(context: Context) {
     fun checkpointFile(jobId: Long): File = File(jobDir(jobId), "checkpoint.json")
 
     fun seenSegmentsFile(jobId: Long): File = File(jobDir(jobId), "seen_segments.txt")
+
+    fun playlistCacheFile(jobId: Long): File = File(jobDir(jobId), "playlist_cache.m3u8")
 
     fun initMapFile(jobId: Long): File = File(jobDir(jobId), "init_map.bin")
 
@@ -64,7 +69,10 @@ class DownloadCheckpointStore(context: Context) {
                 hasInitMap = json.optBoolean("hasInitMap", false),
                 directPartIndex = json.optInt("directPartIndex", 0).coerceAtLeast(0),
                 totalLength = json.optLong("totalLength", 0L).coerceAtLeast(0L),
-                initialSegmentTotal = json.optInt("initialSegmentTotal", 0).coerceAtLeast(0)
+                initialSegmentTotal = json.optInt("initialSegmentTotal", 0).coerceAtLeast(0),
+                rawDownloadedBytes = json.optLong("rawDownloadedBytes", 0L).coerceAtLeast(0L),
+                lastSegmentKey = json.optString("lastSegmentKey", ""),
+                playlistHasEndList = json.optBoolean("playlistHasEndList", false)
             )
         }.getOrNull()
     }
@@ -87,6 +95,9 @@ class DownloadCheckpointStore(context: Context) {
                 put("directPartIndex", checkpoint.directPartIndex)
                 put("totalLength", checkpoint.totalLength)
                 put("initialSegmentTotal", checkpoint.initialSegmentTotal)
+                put("rawDownloadedBytes", checkpoint.rawDownloadedBytes)
+                put("lastSegmentKey", checkpoint.lastSegmentKey)
+                put("playlistHasEndList", checkpoint.playlistHasEndList)
             }
             val tmp = File(jobDir(checkpoint.jobId), "checkpoint.json.tmp")
             tmp.writeText(json.toString())
@@ -116,6 +127,23 @@ class DownloadCheckpointStore(context: Context) {
         runCatching {
             seenSegmentsFile(jobId).appendText("$url\n")
         }
+    }
+
+    fun savePlaylistCache(jobId: Long, playlistBody: String) {
+        if (jobId <= 0L || playlistBody.isBlank()) return
+        runCatching {
+            val tmp = File(jobDir(jobId), "playlist_cache.m3u8.tmp")
+            tmp.writeText(playlistBody)
+            tmp.renameTo(playlistCacheFile(jobId))
+        }
+    }
+
+    fun loadPlaylistCache(jobId: Long): String? {
+        if (jobId <= 0L) return null
+        val file = playlistCacheFile(jobId)
+        return if (file.exists() && file.length() > 0L) {
+            runCatching { file.readText() }.getOrNull()?.takeIf { it.isNotBlank() }
+        } else null
     }
 
     fun saveInitMap(jobId: Long, bytes: ByteArray) {

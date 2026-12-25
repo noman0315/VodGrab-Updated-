@@ -407,28 +407,78 @@ object DownloadRules {
         val maxBound = (previousLockedEstimate * 1.15).toLong()
         return blended.coerceIn(minBound, maxBound).coerceAtLeast(downloadedBytes)
     }
+
+    /**
+     * Quickly computes the first remaining segment index to fetch on resume.
+     * Uses [lastSegmentKey] as an O(n) fast cursor jump when present, skipping
+     * everything already processed without recomputing URL hashes for prior parts.
+     * Falls back to filtering with [seenKeys] if the playlist rotated or shifted.
+     */
+    fun <T> slicePendingSegmentsFast(
+        segments: List<T>,
+        lastSegmentKey: String,
+        seenKeys: Set<String>,
+        urlOf: (T) -> String
+    ): List<T> {
+        if (segments.isEmpty()) return emptyList()
+        val cursorIndex = if (lastSegmentKey.isNotBlank()) {
+            segments.indexOfLast { canonicalSegmentKey(urlOf(it)) == lastSegmentKey }
+        } else {
+            -1
+        }
+        val startIndex = if (cursorIndex >= 0) cursorIndex + 1 else 0
+        if (startIndex >= segments.size) return emptyList()
+        if (seenKeys.isEmpty()) return segments.subList(startIndex, segments.size)
+        return segments.subList(startIndex, segments.size).filterNot { seg ->
+            val u = urlOf(seg)
+            seenKeys.contains(u) || seenKeys.contains(canonicalSegmentKey(u))
+        }
+    }
+
+    /**
+     * Computes live ETA in seconds using raw remaining bytes and live throughput,
+     * returning -1 if speed is not yet stabilized or remaining bytes unknown.
+     */
+    fun computeEtaSeconds(
+        estimatedTotalBytes: Long,
+        downloadedBytes: Long,
+        speedBytesPerSec: Long
+    ): Long {
+        if (speedBytesPerSec <= 0L || estimatedTotalBytes <= downloadedBytes) return -1L
+        return (estimatedTotalBytes - downloadedBytes) / speedBytesPerSec
+    }
 }
 
 /**
  * Sliding-window throughput meter that reports live download speed over the
  * recent [windowMs] milliseconds rather than a stale cumulative session average.
- * When competing downloads are paused, speed jumps to the real new rate quickly.
+ * Supports high-frequency streaming byte updates (every ~250-300 ms) so speed
+ * and ETA stay accurate and responsive right from the first chunk.
  */
 class DownloadSpeedMeter(private val windowMs: Long = 2_500L) {
     private data class Sample(val timeMs: Long, val bytes: Long)
 
     private val samples = ArrayDeque<Sample>()
     private var smoothedBps: Double = 0.0
+    private var lastSampleMs: Long = 0L
 
     fun record(nowMs: Long, bytesDelta: Long): Long {
         if (bytesDelta > 0L) {
             samples.addLast(Sample(nowMs, bytesDelta))
+            lastSampleMs = nowMs
         }
         val cutoff = nowMs - windowMs
         while (samples.isNotEmpty() && samples.first().timeMs < cutoff) {
             samples.removeFirst()
         }
-        if (samples.isEmpty()) return smoothedBps.toLong()
+        if (samples.isEmpty()) {
+            // If stalled longer than the window, smoothly decay instead of freezing forever
+            if (lastSampleMs > 0L && nowMs - lastSampleMs > windowMs) {
+                smoothedBps *= 0.5
+                if (smoothedBps < 1_024.0) smoothedBps = 0.0
+            }
+            return smoothedBps.toLong()
+        }
 
         val totalBytes = samples.sumOf { it.bytes }
         val spanMs = (nowMs - samples.first().timeMs).coerceAtLeast(250L)
@@ -442,8 +492,11 @@ class DownloadSpeedMeter(private val windowMs: Long = 2_500L) {
         return smoothedBps.toLong()
     }
 
+    fun currentBps(): Long = smoothedBps.toLong()
+
     fun reset() {
         samples.clear()
         smoothedBps = 0.0
+        lastSampleMs = 0L
     }
 }

@@ -243,5 +243,70 @@ class ClipForgeUpdateRulesTest {
         meter.record(nowMs = 4_500L, bytesDelta = 15_000_000L)
         val fastSpeed = meter.record(nowMs = 5_500L, bytesDelta = 10_000_000L)
         assertTrue("Expected fast speed recovery > 6 MB/s, got $fastSpeed", fastSpeed > 6_000_000L)
+
+        // Idle beyond window -> decays smoothly instead of freezing forever
+        val decayed = meter.record(nowMs = 9_500L, bytesDelta = 0L)
+        assertTrue("Expected speed to decay during stall, got $decayed vs $fastSpeed", decayed < fastSpeed)
+    }
+
+    @Test
+    fun `fast resume cursor skips completed segments even with rotating tokens`() {
+        val segments = (1..10).map { i ->
+            "https://edge1.kickcdn.com/vod99/chunked/${i.toString().padStart(5, '0')}.ts?token=OLD"
+        }
+        val resumedPlaylist = (1..10).map { i ->
+            "https://edge9.kickcdn.com/vod99/chunked/${i.toString().padStart(5, '0')}.ts?token=NEW"
+        }
+        val lastKey = DownloadRules.canonicalSegmentKey(segments[5]) // segment 6 finished
+        val remaining = DownloadRules.slicePendingSegmentsFast(
+            segments = resumedPlaylist,
+            lastSegmentKey = lastKey,
+            seenKeys = emptySet(),
+            urlOf = { it }
+        )
+        assertEquals(4, remaining.size)
+        assertTrue(remaining.first().contains("00007.ts"))
+        assertTrue(remaining.last().contains("00010.ts"))
+    }
+
+    @Test
+    fun `checkpoint store persists playlist cache and raw resume metadata`() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val store = com.example.engine.DownloadCheckpointStore(context)
+        val testJobId = 999_888L
+        try {
+            val playlistText = "#EXTM3U\n#EXTINF:4.0,\nseg01.ts\n#EXT-X-ENDLIST\n"
+            store.savePlaylistCache(testJobId, playlistText)
+            store.save(
+                com.example.engine.DownloadCheckpoint(
+                    jobId = testJobId,
+                    isHls = true,
+                    mediaPlaylistUrl = "https://cdn.example.com/vod/index.m3u8",
+                    partNumber = 3,
+                    totalSaved = 1_200_000_000L,
+                    rawDownloadedBytes = 1_290_000_000L,
+                    downloadedSegmentCount = 240,
+                    initialSegmentTotal = 600,
+                    totalLength = 3_200_000_000L,
+                    lastSegmentKey = "chunked/00240.ts",
+                    playlistHasEndList = true
+                )
+            )
+            val loaded = store.load(testJobId)
+            assertNotNull(loaded)
+            assertEquals(1_290_000_000L, loaded!!.rawDownloadedBytes)
+            assertEquals("chunked/00240.ts", loaded.lastSegmentKey)
+            assertTrue(loaded.playlistHasEndList)
+            assertEquals(playlistText, store.loadPlaylistCache(testJobId))
+        } finally {
+            store.clearJob(testJobId)
+        }
+    }
+
+    @Test
+    fun `eta calculation uses raw remaining bytes and live speed accurately`() {
+        assertEquals(100L, DownloadRules.computeEtaSeconds(estimatedTotalBytes = 1_000_000L, downloadedBytes = 500_000L, speedBytesPerSec = 5_000L))
+        assertEquals(-1L, DownloadRules.computeEtaSeconds(estimatedTotalBytes = 1_000_000L, downloadedBytes = 500_000L, speedBytesPerSec = 0L))
+        assertEquals(-1L, DownloadRules.computeEtaSeconds(estimatedTotalBytes = 500_000L, downloadedBytes = 600_000L, speedBytesPerSec = 5_000L))
     }
 }
