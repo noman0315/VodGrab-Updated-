@@ -257,7 +257,7 @@ class StreamResolver(private val context: Context? = null) {
 
             val hlsUrl = if (tokenValue.isNotBlank() && sig.isNotBlank()) {
                 val encodedToken = URLEncoder.encode(tokenValue, "UTF-8")
-                "https://usher.ttvnw.net/vod/$vodId.m3u8?allow_source=true&allow_audio_only=true&fast_bread=true&p=${(100000..999999).random()}&player=twitchweb&sig=$sig&token=$encodedToken"
+                "https://usher.ttvnw.net/vod/$vodId.m3u8?allow_source=true&allow_audio_only=true&p=${(100000..999999).random()}&player=twitchweb&sig=$sig&token=$encodedToken"
             } else {
                 null
             }
@@ -361,7 +361,7 @@ class StreamResolver(private val context: Context? = null) {
                     val vSig = vodToken?.optString("signature").orEmpty()
                     val liveFromStartUrl = if (vTokenVal.isNotBlank() && vSig.isNotBlank()) {
                         val encodedToken = URLEncoder.encode(vTokenVal, "UTF-8")
-                        "https://usher.ttvnw.net/vod/$latestVodId.m3u8?allow_source=true&allow_audio_only=true&fast_bread=true&p=${(100000..999999).random()}&player=twitchweb&sig=$vSig&token=$encodedToken"
+                        "https://usher.ttvnw.net/vod/$latestVodId.m3u8?allow_source=true&allow_audio_only=true&p=${(100000..999999).random()}&player=twitchweb&sig=$vSig&token=$encodedToken"
                     } else null
                     if (liveFromStartUrl != null) {
                         val duration = latestVod.optLong("lengthSeconds", 0L)
@@ -431,7 +431,7 @@ class StreamResolver(private val context: Context? = null) {
                 val sig = accessToken?.optString("signature").orEmpty()
                 val vodHlsUrl = if (tokenValue.isNotBlank() && sig.isNotBlank()) {
                     val encodedToken = URLEncoder.encode(tokenValue, "UTF-8")
-                    "https://usher.ttvnw.net/vod/$latestVodId.m3u8?allow_source=true&allow_audio_only=true&fast_bread=true&p=${(100000..999999).random()}&player=twitchweb&sig=$sig&token=$encodedToken"
+                    "https://usher.ttvnw.net/vod/$latestVodId.m3u8?allow_source=true&allow_audio_only=true&p=${(100000..999999).random()}&player=twitchweb&sig=$sig&token=$encodedToken"
                 } else null
                 val duration = latestVod.optLong("lengthSeconds", 0L)
                 if (vodHlsUrl != null) {

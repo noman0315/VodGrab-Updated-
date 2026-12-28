@@ -129,6 +129,19 @@ class DownloadCheckpointStore(context: Context) {
         }
     }
 
+    fun appendSeenSegments(jobId: Long, keys: Collection<String>) {
+        if (jobId <= 0L || keys.isEmpty()) return
+        runCatching {
+            val payload = buildString(keys.size * 24) {
+                for (k in keys) {
+                    append(k)
+                    append('\n')
+                }
+            }
+            seenSegmentsFile(jobId).appendText(payload)
+        }
+    }
+
     fun savePlaylistCache(jobId: Long, playlistBody: String) {
         if (jobId <= 0L || playlistBody.isBlank()) return
         runCatching {

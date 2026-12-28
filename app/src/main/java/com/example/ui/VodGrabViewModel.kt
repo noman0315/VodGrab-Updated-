@@ -348,28 +348,25 @@ class VodGrabViewModel(application: Application) : AndroidViewModel(application)
             _uiState.update { it.copy(isResolvingPreview = false) }
             result.onSuccess { info ->
                 val currentSettings = settings.value
-                // If user requested a specific bitrate and the stream has multiple HLS variants
-                // without an exact match, open the Details & Size dialog showing active bitrates!
-                if (currentSettings.targetBitrateMbps > 0f && info.qualityOptions.size > 1) {
+                // Direct optimized download — NO blocking pre-select popup!
+                // Reuse the already-resolved HLS variant so we don't fetch the master playlist twice.
+                if (info.qualityOptions.isNotEmpty()) {
                     val match = DownloadRules.matchBitrateVariant(
                         variants = info.qualityOptions,
                         preferredQuality = currentSettings.preferredQuality,
                         targetBitrateMbps = currentSettings.targetBitrateMbps
                     )
-                    when (match) {
-                        is BitrateMatchResult.ExactMatch -> enqueueAndRun(info, selectedOption = match.variant)
+                    val chosen = when (match) {
+                        is BitrateMatchResult.ExactMatch -> match.variant
+                        is BitrateMatchResult.NoBitrateFilter -> match.variant
                         is BitrateMatchResult.Unavailable -> {
-                            _uiState.update {
-                                it.copy(
-                                    activePreview = info,
-                                    previewBitrateNotice = match.message,
-                                    showPreviewDialog = true
-                                )
-                            }
-                            emitMessage("Requested bitrate unavailable — choose an active bitrate or re-encode.")
+                            emitMessage(
+                                "Target ${DownloadRules.formatMbps(match.requestedMbps)} Mbps unavailable — downloading closest: ${match.closestOption.label} (${DownloadRules.formatMbps(match.closestOption.mbps)} Mbps)"
+                            )
+                            match.closestOption
                         }
-                        is BitrateMatchResult.NoBitrateFilter -> enqueueAndRun(info, selectedOption = match.variant)
                     }
+                    enqueueAndRun(info, selectedOption = chosen)
                 } else {
                     enqueueAndRun(info)
                 }

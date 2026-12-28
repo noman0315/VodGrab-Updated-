@@ -101,7 +101,7 @@ fun GrabScreen(
     modifier: Modifier = Modifier
 ) {
     val clipboard = LocalClipboardManager.current
-    val sizePresets = listOf(25, 50, 100, 250, 500)
+    val sizePresets = listOf(50, 100, 250, 500, 1000, 2000)
     val segmentPresets = listOf(30 to "30s", 60 to "1m", 300 to "5m", 900 to "15m", 1800 to "30m")
     val bitratePresets = listOf(0f to "Auto", 8f to "8M", 6f to "6M", 4f to "4M", 2.5f to "2.5M", 1.5f to "1.5M")
     var customBitrateText by remember(settings.targetBitrateMbps) {
@@ -579,7 +579,7 @@ fun GrabScreen(
                                         )
                                     ) {
                                         Text(
-                                            text = "$mb MB",
+                                            text = if (mb >= 1000) "${mb / 1000} GB" else "$mb MB",
                                             style = MaterialTheme.typography.labelMedium,
                                             color = if (selected) ReclaimedEmerald else MaterialTheme.colorScheme.onSurface,
                                             modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)

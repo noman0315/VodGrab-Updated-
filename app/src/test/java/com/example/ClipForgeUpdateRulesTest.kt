@@ -309,4 +309,58 @@ class ClipForgeUpdateRulesTest {
         assertEquals(-1L, DownloadRules.computeEtaSeconds(estimatedTotalBytes = 1_000_000L, downloadedBytes = 500_000L, speedBytesPerSec = 0L))
         assertEquals(-1L, DownloadRules.computeEtaSeconds(estimatedTotalBytes = 500_000L, downloadedBytes = 600_000L, speedBytesPerSec = 5_000L))
     }
+
+    @Test
+    fun `nine hour 8 Mbps VOD estimates full 32_4 GB without overflow`() {
+        val nineHoursSec = 9L * 3600L // 32,400s
+        val eightMbpsBps = 8_000_000L
+        val estBytes = DownloadRules.estimateSizeBytes(nineHoursSec, eightMbpsBps)
+        assertEquals(32_400_000_000L, estBytes)
+    }
+
+    @Test
+    fun `playlist completeness check rejects stale 2_5h cache for 9h VOD`() {
+        assertTrue(
+            DownloadRules.isPlaylistShortForDuration(
+                playlistDurationSeconds = 2.5 * 3600.0,
+                expectedDurationSeconds = 9L * 3600L
+            )
+        )
+        assertTrue(
+            !DownloadRules.isPlaylistShortForDuration(
+                playlistDurationSeconds = 8.9 * 3600.0,
+                expectedDurationSeconds = 9L * 3600L
+            )
+        )
+    }
+
+    @Test
+    fun `canonical segment key preserves byte range and identity query params`() {
+        val url = "https://edge1.ttvnw.net/vod123/chunked/stream.mp4?token=OLD&sig=aaa"
+        val r1 = DownloadRules.canonicalSegmentKey(url, byteRange = "bytes=0-1023")
+        val r2 = DownloadRules.canonicalSegmentKey(url.replace("OLD", "NEW"), byteRange = "bytes=1024-2047")
+        val r1Reloaded = DownloadRules.canonicalSegmentKey(url.replace("edge1", "edge9").replace("OLD", "NEW"), byteRange = "bytes=0-1023")
+        assertTrue(r1 != r2)
+        assertEquals(r1, r1Reloaded)
+
+        val q1 = DownloadRules.canonicalSegmentKey("https://cdn.example.com/a/seg.ts?offset=0&token=AAA")
+        val q2 = DownloadRules.canonicalSegmentKey("https://cdn.example.com/a/seg.ts?offset=100&token=BBB")
+        assertTrue(q1 != q2)
+    }
+
+    @Test
+    fun `checkpoint store batches multiple seen segment keys in one write`() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val store = com.example.engine.DownloadCheckpointStore(context)
+        val testJobId = 999_777L
+        try {
+            store.appendSeenSegments(testJobId, listOf("chunked/0.ts", "chunked/1.ts", "chunked/2.ts"))
+            val loaded = store.loadSeenSegments(testJobId)
+            assertTrue(loaded.contains("chunked/0.ts"))
+            assertTrue(loaded.contains("chunked/1.ts"))
+            assertTrue(loaded.contains("chunked/2.ts"))
+        } finally {
+            store.clearJob(testJobId)
+        }
+    }
 }

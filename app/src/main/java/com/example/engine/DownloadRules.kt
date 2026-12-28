@@ -357,31 +357,74 @@ object DownloadRules {
 
     /**
      * Produces a stable key for an HLS media segment URL that ignores rotating
-     * CDN edge hosts or expiring query tokens (?token=..., ?sig=...).
-     * Prevents duplicate re-downloads and inflated total size/progress after reload.
+     * CDN edge hosts or expiring auth tokens (?token=..., ?sig=...), while
+     * preserving identity params (?range=..., ?offset=..., ?seg=...) and optional
+     * #EXT-X-BYTERANGE values so distinct chunks never collide and get skipped.
      */
-    fun canonicalSegmentKey(url: String): String {
+    fun canonicalSegmentKey(url: String, byteRange: String? = null): String {
         val trimmed = url.trim()
         if (trimmed.isEmpty()) return ""
-        val withoutQuery = trimmed.substringBefore("?").substringBefore("#")
-        return runCatching {
-            val uri = URI(withoutQuery)
-            val path = uri.path?.takeIf { it.isNotBlank() } ?: withoutQuery
+        val withoutHash = trimmed.substringBefore("#")
+        val base = withoutHash.substringBefore("?")
+        val query = withoutHash.substringAfter("?", "")
+        val identityQuery = if (query.isNotBlank()) {
+            query.split("&")
+                .mapNotNull { pair ->
+                    val name = pair.substringBefore("=").lowercase(Locale.US)
+                    if (name in SEGMENT_IDENTITY_QUERY_KEYS) pair else null
+                }
+                .sorted()
+                .joinToString("&")
+        } else ""
+
+        val pathKey = runCatching {
+            val uri = URI(base)
+            val path = uri.path?.takeIf { it.isNotBlank() } ?: base
             // Keep the last 2 path segments (e.g. "chunked/00042.ts") so different VOD
             // paths never collide while rotating CDN edge subdomains match reliably.
             val parts = path.split("/").filter { it.isNotBlank() }
             when {
                 parts.size >= 2 -> "${parts[parts.size - 2]}/${parts.last()}"
                 parts.size == 1 -> parts.last()
-                else -> withoutQuery
+                else -> base
             }
-        }.getOrDefault(withoutQuery)
+        }.getOrDefault(base)
+
+        return buildString {
+            append(pathKey)
+            if (identityQuery.isNotBlank()) {
+                append("?")
+                append(identityQuery)
+            }
+            if (!byteRange.isNullOrBlank()) {
+                append("@")
+                append(byteRange.trim())
+            }
+        }
+    }
+
+    private val SEGMENT_IDENTITY_QUERY_KEYS = setOf(
+        "range", "offset", "start", "end", "byte", "bytes", "seg", "segment", "chunk", "part", "index", "sq"
+    )
+
+    /**
+     * Returns true when a cached or fetched VOD playlist is significantly shorter
+     * than the platform's reported VOD duration (e.g., 2.5h cached vs 9h actual),
+     * signalling that the playlist must be re-fetched fresh instead of stopping early.
+     */
+    fun isPlaylistShortForDuration(
+        playlistDurationSeconds: Double,
+        expectedDurationSeconds: Long
+    ): Boolean {
+        if (expectedDurationSeconds <= 120L) return false
+        val tolerance = max(60.0, expectedDurationSeconds * 0.05)
+        return playlistDurationSeconds + tolerance < expectedDurationSeconds.toDouble()
     }
 
     /**
      * Computes a stable VOD estimated total size that never explodes after reload.
      * Prefers exact measured average * real playlist segment count, anchored to the
-     * locked previous estimate when fewer than 10 segments are measured or on resume.
+     * locked previous estimate when resuming or measuring early chunks.
      */
     fun computeStableEstimatedTotalBytes(
         downloadedBytes: Long,
@@ -418,11 +461,11 @@ object DownloadRules {
         segments: List<T>,
         lastSegmentKey: String,
         seenKeys: Set<String>,
-        urlOf: (T) -> String
+        keyOf: (T) -> String
     ): List<T> {
         if (segments.isEmpty()) return emptyList()
         val cursorIndex = if (lastSegmentKey.isNotBlank()) {
-            segments.indexOfLast { canonicalSegmentKey(urlOf(it)) == lastSegmentKey }
+            segments.indexOfLast { keyOf(it) == lastSegmentKey }
         } else {
             -1
         }
@@ -430,9 +473,25 @@ object DownloadRules {
         if (startIndex >= segments.size) return emptyList()
         if (seenKeys.isEmpty()) return segments.subList(startIndex, segments.size)
         return segments.subList(startIndex, segments.size).filterNot { seg ->
-            val u = urlOf(seg)
-            seenKeys.contains(u) || seenKeys.contains(canonicalSegmentKey(u))
+            val key = keyOf(seg)
+            seenKeys.contains(key)
         }
+    }
+
+    /** Overload kept for URL-only callers and unit tests. */
+    fun <T> slicePendingSegmentsFast(
+        segments: List<T>,
+        lastSegmentKey: String,
+        seenKeys: Set<String>,
+        urlOf: (T) -> String,
+        byteRangeOf: ((T) -> String?)? = null
+    ): List<T> {
+        return slicePendingSegmentsFast(
+            segments = segments,
+            lastSegmentKey = lastSegmentKey,
+            seenKeys = seenKeys,
+            keyOf = { seg -> canonicalSegmentKey(urlOf(seg), byteRangeOf?.invoke(seg)) }
+        )
     }
 
     /**
