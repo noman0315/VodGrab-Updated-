@@ -766,6 +766,12 @@ fun GrabScreen(
                                     .testTag("custom_time_split_input"),
                                 shape = RoundedCornerShape(12.dp)
                             )
+                            Spacer(modifier = Modifier.height(6.dp))
+                            Text(
+                                text = "Time Cut stops at End Time (${settings.timeEndText}). For full 9h+ streams, use Size Split (leave Start/End blank) or Full Video.",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = Color(0xFFFCD34D)
+                            )
                         }
                     }
                 }

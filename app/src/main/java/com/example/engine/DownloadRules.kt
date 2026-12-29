@@ -506,6 +506,72 @@ object DownloadRules {
         if (speedBytesPerSec <= 0L || estimatedTotalBytes <= downloadedBytes) return -1L
         return (estimatedTotalBytes - downloadedBytes) / speedBytesPerSec
     }
+
+    /**
+     * On Twitch VODs, DMCA-muted segments often switch between "-unmuted.ts" and "-muted.ts".
+     * Returns the sibling fallback URL when a chunk URL matches that pattern, or null otherwise.
+     */
+    fun twitchMutedFallbackUrl(url: String): String? {
+        val base = url.substringBefore("?")
+        val query = url.substringAfter("?", "")
+        val suffix = if (query.isNotEmpty()) "?$query" else ""
+        return when {
+            base.endsWith("-unmuted.ts", ignoreCase = true) ->
+                base.dropLast("-unmuted.ts".length) + "-muted.ts" + suffix
+            base.contains("-unmuted.", ignoreCase = true) ->
+                base.replace(Regex("-unmuted\\.", RegexOption.IGNORE_CASE), "-muted.") + suffix
+            else -> null
+        }
+    }
+
+    /**
+     * Computes accurate total part count for a VOD using the latest recalibrated
+     * total byte estimate (for SIZE mode) or total playlist duration (for TIME mode).
+     */
+    fun computeEstimatedParts(
+        cutMode: CutMode,
+        totalDurationSeconds: Double,
+        totalEstimatedBytes: Long,
+        maxPartBytes: Long,
+        splitSeconds: Double,
+        minPartNumber: Int = 1
+    ): Int {
+        val raw = when {
+            cutMode == CutMode.TIME && splitSeconds > 0.0 && totalDurationSeconds > 0.0 ->
+                kotlin.math.ceil(totalDurationSeconds / splitSeconds).toInt()
+            cutMode == CutMode.SIZE && maxPartBytes > 0L && totalEstimatedBytes > 0L ->
+                kotlin.math.ceil(totalEstimatedBytes.toDouble() / maxPartBytes.toDouble()).toInt()
+            else -> 1
+        }
+        return raw.coerceAtLeast(minPartNumber.coerceAtLeast(1))
+    }
+
+    /**
+     * Builds a short, user-facing diagnostic summary showing segment progress,
+     * playlist duration, and any skipped muted/missing segments.
+     */
+    fun formatSegmentSummary(
+        doneSegments: Int,
+        totalSegments: Int,
+        playlistSeconds: Double,
+        skippedSegments: Int = 0
+    ): String {
+        return buildString {
+            if (totalSegments > 0) {
+                append("$doneSegments/$totalSegments segs")
+            } else if (doneSegments > 0) {
+                append("$doneSegments segs")
+            }
+            if (playlistSeconds > 0.0) {
+                if (isNotEmpty()) append(" • ")
+                append(Formatters.formatDuration(playlistSeconds.toLong()))
+            }
+            if (skippedSegments > 0) {
+                if (isNotEmpty()) append(" • ")
+                append("$skippedSegments muted/skipped")
+            }
+        }
+    }
 }
 
 /**

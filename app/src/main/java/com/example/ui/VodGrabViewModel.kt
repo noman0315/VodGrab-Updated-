@@ -544,7 +544,11 @@ class VodGrabViewModel(application: Application) : AndroidViewModel(application)
             val savedPartsForTranscode = mutableListOf<SavedPartInfo>()
             val initialStream = config.exactVariantUrl ?: config.record.streamUrl.orEmpty()
 
-            suspend fun runAttempt(streamUrl: String): Result<com.example.engine.DownloadProgressUpdate> {
+            suspend fun runAttempt(
+                streamUrl: String,
+                overrideVariantUrl: String? = config.exactVariantUrl,
+                resumeFlag: Boolean = config.resumeExisting
+            ): Result<com.example.engine.DownloadProgressUpdate> {
                 return downloadEngine.downloadWithSplitting(
                     jobId = id,
                     downloadUrl = streamUrl,
@@ -560,11 +564,11 @@ class VodGrabViewModel(application: Application) : AndroidViewModel(application)
                     instantTempCleanup = config.instantTempCleanup,
                     preferredQuality = config.preferredQuality,
                     targetBitrateMbps = config.targetBitrateMbps,
-                    exactVariantUrl = config.exactVariantUrl,
+                    exactVariantUrl = overrideVariantUrl,
                     exactQualityLabel = config.exactQualityLabel,
                     strictTargetBitrate = config.strictTargetBitrate,
                     initialEstimatedTotalBytes = config.record.estimatedTotalBytes,
-                    resumeExisting = config.resumeExisting,
+                    resumeExisting = resumeFlag,
                     activeJobCountProvider = { activeJobs.size.coerceAtLeast(1) },
                     isPaused = { pausedJobIds[id] == true },
                     onPartSaved = { savedPart ->
@@ -602,6 +606,11 @@ class VodGrabViewModel(application: Application) : AndroidViewModel(application)
                         tempReclaimedBytes = update.tempReclaimedBytes,
                         lastPartPath = update.lastPartPath,
                         cutSpecSummary = updatedSummary,
+                        errorMessage = if (update.status == DownloadStatus.COMPLETED && !update.message.isNullOrBlank()) {
+                            null
+                        } else {
+                            latest.errorMessage
+                        },
                         updatedAt = System.currentTimeMillis()
                     )
                     dao.update(latest)
@@ -609,14 +618,30 @@ class VodGrabViewModel(application: Application) : AndroidViewModel(application)
             }
 
             var result = runAttempt(initialStream)
-            val ex = result.exceptionOrNull()
-            if (config.resumeExisting && ex is ChunkedDownloadEngine.NonRetryableHttpException) {
-                val freshUrl = resolver.resolvePreview(config.record.sourceUrl).getOrNull()?.streamUrl
-                if (!freshUrl.isNullOrBlank() && freshUrl != initialStream) {
-                    latest = latest.copy(streamUrl = freshUrl, updatedAt = System.currentTimeMillis())
-                    dao.update(latest)
-                    result = runAttempt(freshUrl)
+            // Automatically refresh expired signed stream tokens (HTTP 401/403/410) for BOTH fresh and
+            // resumed long downloads — clearing exactVariantUrl so the fresh playlist is actually used!
+            var refreshCount = 0
+            while (refreshCount < 2) {
+                val ex = result.exceptionOrNull()
+                if (ex is ChunkedDownloadEngine.NonRetryableHttpException &&
+                    (ex.code == 401 || ex.code == 403 || ex.code == 410)
+                ) {
+                    refreshCount++
+                    val freshInfo = resolver.resolvePreview(config.record.sourceUrl).getOrNull()
+                    val freshUrl = freshInfo?.streamUrl?.takeIf { it.isNotBlank() }
+                    if (freshUrl != null) {
+                        latest = latest.copy(streamUrl = freshUrl, updatedAt = System.currentTimeMillis())
+                        dao.update(latest)
+                        // Resume from saved checkpoint with cleared exactVariantUrl so engine resolves freshUrl!
+                        result = runAttempt(
+                            streamUrl = freshUrl,
+                            overrideVariantUrl = null,
+                            resumeFlag = true
+                        )
+                        continue
+                    }
                 }
+                break
             }
 
             result.onSuccess { done ->
@@ -663,9 +688,10 @@ class VodGrabViewModel(application: Application) : AndroidViewModel(application)
                 }
                 refreshTempCacheSize()
                 jobConfigs.remove(id)
+                val segDetail = done.message?.takeIf { it.isNotBlank() }?.let { " • $it" }.orEmpty()
                 emitMessage(
                     (if (config.resumeExisting) "Resumed & converted " else "Converted ") +
-                        "${done.partsCompleted} MP4 part(s) • Freed ${Formatters.formatBytes(done.tempReclaimedBytes)} temp.$finalNote"
+                        "${done.partsCompleted} MP4 part(s)$segDetail • Freed ${Formatters.formatBytes(done.tempReclaimedBytes)} temp.$finalNote"
                 )
             }.onFailure { err ->
                 when (err) {

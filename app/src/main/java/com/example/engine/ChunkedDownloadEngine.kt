@@ -27,7 +27,6 @@ import okhttp3.Dispatcher
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import java.io.BufferedOutputStream
-import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.FileInputStream
 import java.io.FileOutputStream
@@ -294,8 +293,8 @@ class ChunkedDownloadEngine(private val context: Context) {
             }
         } else null
 
-        val mediaPlaylistUrl: String
-        val qualityLabel: String?
+        var mediaPlaylistUrl: String
+        var qualityLabel: String?
         var initialPlaylist: HlsPlaylistState
 
         if (cachedPlaylistState != null && existingCheckpoint != null) {
@@ -306,7 +305,12 @@ class ChunkedDownloadEngine(private val context: Context) {
         } else if (existingCheckpoint != null && existingCheckpoint.mediaPlaylistUrl.isNotBlank()) {
             val savedLabel = existingCheckpoint.resolvedQualityLabel
             val probeState = runCatching { fetchHlsPlaylistState(existingCheckpoint.mediaPlaylistUrl) }.getOrNull()
-            if (probeState != null && probeState.segments.isNotEmpty()) {
+            val probeDur = probeState?.segments?.sumOf { it.durationSeconds } ?: 0.0
+            val probeTarget = maxOf(expectedDurationSeconds, probeState?.twitchTotalSeconds?.toLong() ?: 0L)
+            val probeIsShort = probeState != null &&
+                probeState.hasEndList &&
+                DownloadRules.isPlaylistShortForDuration(probeDur, probeTarget)
+            if (probeState != null && probeState.segments.isNotEmpty() && !probeIsShort) {
                 // Reuse probeState directly — eliminates the old redundant double network fetch!
                 mediaPlaylistUrl = existingCheckpoint.mediaPlaylistUrl
                 qualityLabel = forcedQualityLabel?.takeIf { it.isNotBlank() } ?: savedLabel.ifBlank { null }
@@ -324,10 +328,29 @@ class ChunkedDownloadEngine(private val context: Context) {
             initialPlaylist = fetchHlsPlaylistState(mediaPlaylistUrl)
         }
 
-        if (initialPlaylist.segments.isEmpty()) {
-            delay(1_200L)
-            val retryVariant = resolveBestMediaPlaylist(playlistUrl, preferredQuality, targetBitrateMbps, strictTargetBitrate)
-            initialPlaylist = fetchHlsPlaylistState(retryVariant.url)
+        // Guard: if a freshly fetched VOD playlist is shorter than expected duration (e.g., 2.5h vs 9h),
+        // retry fresh once against the master URL in case a CDN edge returned a truncated/stale manifest.
+        run {
+            val fetchedDur = initialPlaylist.segments.sumOf { it.durationSeconds }
+            val targetDur = maxOf(expectedDurationSeconds, initialPlaylist.twitchTotalSeconds.toLong())
+            if (initialPlaylist.segments.isEmpty() ||
+                DownloadRules.isPlaylistShortForDuration(fetchedDur, targetDur)
+            ) {
+                delay(1_200L)
+                val retryVariant = runCatching {
+                    resolveBestMediaPlaylist(playlistUrl, preferredQuality, targetBitrateMbps, strictTargetBitrate)
+                }.getOrNull()
+                if (retryVariant != null) {
+                    val retriedState = runCatching { fetchHlsPlaylistState(retryVariant.url) }.getOrNull()
+                    if (retriedState != null && retriedState.segments.size >= initialPlaylist.segments.size) {
+                        mediaPlaylistUrl = retryVariant.url
+                        if (qualityLabel.isNullOrBlank() && retryVariant.label.isNotBlank()) {
+                            qualityLabel = retryVariant.label
+                        }
+                        initialPlaylist = retriedState
+                    }
+                }
+            }
         }
         require(initialPlaylist.segments.isNotEmpty()) {
             "No playable HLS video segments found. Stream may be offline, subscriber-only, or still starting."
@@ -419,9 +442,15 @@ class ChunkedDownloadEngine(private val context: Context) {
             )
         )
 
+        val rawPlaylistDurationSec = initialPlaylist.segments.sumOf { it.durationSeconds }
+        val fullTargetDurationSec = maxOf(expectedDurationSeconds, initialPlaylist.twitchTotalSeconds.toLong())
+        val playlistStillShort = DownloadRules.isPlaylistShortForDuration(rawPlaylistDurationSec, fullTargetDurationSec)
+
         val totalPlaylistSeconds = initialTargetSegments.sumOf { it.durationSeconds }
-            .coerceAtLeast(initialPlaylist.twitchTotalSeconds)
-            .coerceAtLeast(expectedDurationSeconds.toDouble())
+            .let { segDur ->
+                if (rangePair != null) segDur
+                else segDur.coerceAtLeast(initialPlaylist.twitchTotalSeconds).coerceAtLeast(expectedDurationSeconds.toDouble())
+            }
         val defaultBitrateBytesPerSec = 850_000L
         val fullVodBaselineBytes = if (!isLiveStream && totalPlaylistSeconds > 0.0) {
             (totalPlaylistSeconds * defaultBitrateBytesPerSec).toLong()
@@ -430,13 +459,6 @@ class ChunkedDownloadEngine(private val context: Context) {
             CutMode.SIZE -> maxPartBytes
             CutMode.TIME -> if (splitSeconds > 0.0) (splitSeconds * defaultBitrateBytesPerSec).toLong() else 50L * 1024L * 1024L
             CutMode.NONE -> if (fullVodBaselineBytes > 0L) fullVodBaselineBytes else 100L * 1024L * 1024L
-        }
-        var estimatedTotalParts = if (!isLiveStream && cutMode == CutMode.TIME && splitSeconds > 0.0) {
-            kotlin.math.ceil(totalPlaylistSeconds / splitSeconds).toInt().coerceAtLeast(partNumber)
-        } else if (!isLiveStream && cutMode == CutMode.SIZE && maxPartBytes > 0L && fullVodBaselineBytes > 0L) {
-            kotlin.math.ceil(fullVodBaselineBytes.toDouble() / maxPartBytes.toDouble()).toInt().coerceAtLeast(partNumber)
-        } else {
-            partNumber.coerceAtLeast(1)
         }
 
         // Lock the real VOD segment count & baseline estimated total bytes (never stuck at 6 GB for a 9h 30 GB VOD!)
@@ -457,19 +479,39 @@ class ChunkedDownloadEngine(private val context: Context) {
                 downloadedSegmentCount = lockedVodSegmentTotal
             }
         }
+        val cpTotalLen = existingCheckpoint?.totalLength ?: 0L
         var lockedEstimatedTotalBytes = when {
-            (existingCheckpoint?.totalLength ?: 0L) > 0L -> existingCheckpoint!!.totalLength
-            initialEstimatedTotalBytes > 0L -> initialEstimatedTotalBytes
+            cpTotalLen > 0L && (rangePair != null || fullVodBaselineBytes <= 0L || cpTotalLen >= (fullVodBaselineBytes * 0.6).toLong()) ->
+                cpTotalLen
+            initialEstimatedTotalBytes > 0L && (rangePair != null || fullVodBaselineBytes <= 0L || initialEstimatedTotalBytes >= (fullVodBaselineBytes * 0.6).toLong()) ->
+                initialEstimatedTotalBytes
             fullVodBaselineBytes > 0L -> fullVodBaselineBytes
-            else -> 0L
+            cpTotalLen > 0L -> cpTotalLen
+            else -> initialEstimatedTotalBytes
+        }
+        var estimatedTotalParts = if (!isLiveStream) {
+            DownloadRules.computeEstimatedParts(
+                cutMode = cutMode,
+                totalDurationSeconds = totalPlaylistSeconds,
+                totalEstimatedBytes = lockedEstimatedTotalBytes,
+                maxPartBytes = maxPartBytes,
+                splitSeconds = splitSeconds,
+                minPartNumber = partNumber
+            )
+        } else {
+            partNumber.coerceAtLeast(1)
         }
 
         val speedMeter = DownloadSpeedMeter(windowMs = 2_500L)
         var lastReportMs = 0L
-        var streamEnded = initialPlaylist.hasEndList
+        // If a playlist is still shorter than expectedDurationSeconds and not explicitly range-trimmed,
+        // keep polling rather than falsely marking a 9h stream complete at 2.5h.
+        var streamEnded = initialPlaylist.hasEndList && (rangePair != null || !playlistStillShort)
         var emptyPollRetries = 0
         var errorPollRetries = 0
+        var skippedSegmentsCount = 0
         var completedCleanly = false
+        val batchNewKeys = mutableListOf<String>()
 
         fun persistCheckpoint() {
             checkpoints.save(
@@ -611,7 +653,8 @@ class ChunkedDownloadEngine(private val context: Context) {
                     2L * 1024L * 1024L
                 }
 
-                val fetchedBatch: List<Pair<HlsSegment, ByteArray>> = try {
+                val batchTempFiles = ArrayList<File>(batch.size)
+                val fetchedBatch: List<Pair<HlsSegment, File?>> = try {
                     coroutineScope {
                         // Real-time ~280ms telemetry ticker so speed/ETA/bytes NEVER freeze during big .ts chunks!
                         val tickerJob = launch {
@@ -668,16 +711,32 @@ class ChunkedDownloadEngine(private val context: Context) {
                             }
                         }
                         try {
-                            batch.map { seg ->
+                            batch.mapIndexed { segIdx, seg ->
+                                val segTmp = File(checkpoints.jobDir(jobId), "seg_b_${segIdx}.tmp")
+                                batchTempFiles.add(segTmp)
                                 async(Dispatchers.IO) {
-                                    seg to downloadBytesWithRetry(
-                                        url = seg.url,
-                                        isHls = true,
-                                        maxAttempts = 5,
-                                        requestTag = tag,
-                                        byteRangeHeader = seg.byteRangeHeader,
-                                        onBytesRead = { chunkDelta -> liveBatchBytes.addAndGet(chunkDelta) }
-                                    )
+                                    try {
+                                        downloadSegmentToFileWithFallback(
+                                            url = seg.url,
+                                            destFile = segTmp,
+                                            isHls = true,
+                                            maxAttempts = 5,
+                                            requestTag = tag,
+                                            byteRangeHeader = seg.byteRangeHeader,
+                                            onBytesRead = { chunkDelta -> liveBatchBytes.addAndGet(chunkDelta) }
+                                        )
+                                        seg to segTmp
+                                    } catch (e: NonRetryableHttpException) {
+                                        segTmp.delete()
+                                        // Allow skipping isolated DMCA-muted/missing chunks on long VODs,
+                                        // while aborting if 3+ consecutive chunks fail (expired signed token).
+                                        val isFirstSegment = downloadedSegmentCount == 0 && segIdx == 0
+                                        if (!isFirstSegment && (e.code == 404 || e.code == 410)) {
+                                            seg to null
+                                        } else {
+                                            throw e
+                                        }
+                                    }
                                 }
                             }.awaitAll()
                         } finally {
@@ -685,6 +744,7 @@ class ChunkedDownloadEngine(private val context: Context) {
                         }
                     }
                 } catch (e: NonRetryableHttpException) {
+                    batchTempFiles.forEach { runCatching { it.delete() } }
                     // Signed URLs inside cached playlist may have expired — clear cache so fresh retry refreshes it.
                     if (usedCachedPlaylist) {
                         runCatching { checkpoints.playlistCacheFile(jobId).delete() }
@@ -694,6 +754,7 @@ class ChunkedDownloadEngine(private val context: Context) {
                     }
                     throw e
                 } catch (e: Throwable) {
+                    batchTempFiles.forEach { runCatching { it.delete() } }
                     // Put unfetched batch back in order so resume stays exact
                     for (i in batch.indices.reversed()) {
                         pendingSegments.addFirst(batch[i])
@@ -707,19 +768,34 @@ class ChunkedDownloadEngine(private val context: Context) {
                     speedMeter.record(System.currentTimeMillis(), remainingDelta)
                 }
 
-                // Write strictly in segment order & commit all new canonical keys in a single batched write!
-                val batchNewKeys = mutableListOf<String>()
+                // Append strictly in segment order from temp files (low RAM!) & commit canonical keys in one batch!
+                val copyBuf = ByteArray(128 * 1024)
                 for ((idx, pair) in fetchedBatch.withIndex()) {
                     coroutineContext.ensureActive()
-                    val (segment, segBytes) = pair
+                    val (segment, segFile) = pair
                     val segKey = DownloadRules.canonicalSegmentKey(segment.url, segment.byteRangeHeader)
                     if (seenSegmentUrls.contains(segKey)) {
+                        segFile?.delete()
                         continue
                     }
 
-                    currentOut.write(segBytes)
-                    currentPartBytes += segBytes.size
-                    rawDownloadedBytes += segBytes.size
+                    if (segFile != null && segFile.exists()) {
+                        var writtenFromSeg = 0L
+                        FileInputStream(segFile).use { input ->
+                            while (true) {
+                                val read = input.read(copyBuf)
+                                if (read == -1) break
+                                currentOut.write(copyBuf, 0, read)
+                                writtenFromSeg += read
+                            }
+                        }
+                        segFile.delete()
+                        currentPartBytes += writtenFromSeg
+                        rawDownloadedBytes += writtenFromSeg
+                    } else {
+                        skippedSegmentsCount++
+                    }
+
                     downloadedSegmentCount++
                     currentPartDuration += segment.durationSeconds
                     lastSegmentKey = segKey
@@ -777,6 +853,16 @@ class ChunkedDownloadEngine(private val context: Context) {
                         } else {
                             (totalSaved + estimatedPartBytes).coerceAtLeast(downloadedSoFar)
                         }
+                        if (!isLiveStream) {
+                            estimatedTotalParts = DownloadRules.computeEstimatedParts(
+                                cutMode = cutMode,
+                                totalDurationSeconds = totalPlaylistSeconds,
+                                totalEstimatedBytes = lockedEstimatedTotalBytes,
+                                maxPartBytes = maxPartBytes,
+                                splitSeconds = splitSeconds,
+                                minPartNumber = partNumber
+                            )
+                        }
                         val eta = DownloadRules.computeEtaSeconds(
                             estimatedTotalBytes = lockedEstimatedTotalBytes,
                             downloadedBytes = rawDownloadedBytes,
@@ -794,7 +880,13 @@ class ChunkedDownloadEngine(private val context: Context) {
                                 estimatedTotalBytes = lockedEstimatedTotalBytes,
                                 speedBytesPerSec = speedBps,
                                 etaSeconds = eta,
-                                resolvedQualityLabel = qualityLabel
+                                resolvedQualityLabel = qualityLabel,
+                                message = DownloadRules.formatSegmentSummary(
+                                    doneSegments = downloadedSegmentCount,
+                                    totalSegments = knownTotal,
+                                    playlistSeconds = totalPlaylistSeconds,
+                                    skippedSegments = skippedSegmentsCount
+                                )
                             )
                         )
                     }
@@ -873,6 +965,10 @@ class ChunkedDownloadEngine(private val context: Context) {
                 currentOut.flush()
                 currentOut.close()
             }
+            if (batchNewKeys.isNotEmpty()) {
+                checkpoints.appendSeenSegments(jobId, batchNewKeys)
+                batchNewKeys.clear()
+            }
             if (completedCleanly) {
                 // Only wipe checkpoint & temp folder after the entire download finishes cleanly
                 totalReclaimed += checkpoints.clearJob(jobId)
@@ -882,6 +978,12 @@ class ChunkedDownloadEngine(private val context: Context) {
             }
         }
 
+        val doneSummary = DownloadRules.formatSegmentSummary(
+            doneSegments = downloadedSegmentCount,
+            totalSegments = lockedVodSegmentTotal,
+            playlistSeconds = totalPlaylistSeconds,
+            skippedSegments = skippedSegmentsCount
+        )
         val finalState = DownloadProgressUpdate(
             status = DownloadStatus.COMPLETED,
             progress = 1f,
@@ -893,31 +995,35 @@ class ChunkedDownloadEngine(private val context: Context) {
             estimatedTotalBytes = totalSaved,
             speedBytesPerSec = 0L,
             etaSeconds = 0L,
-            resolvedQualityLabel = qualityLabel
+            resolvedQualityLabel = qualityLabel,
+            message = doneSummary.ifBlank { null }
         )
         onProgress(finalState)
         return finalState
     }
 
-    private suspend fun downloadBytesWithRetry(
+    private suspend fun downloadSegmentToFileWithFallback(
         url: String,
+        destFile: File,
         isHls: Boolean,
         maxAttempts: Int = 5,
         requestTag: String? = null,
         byteRangeHeader: String? = null,
         onBytesRead: ((Long) -> Unit)? = null
-    ): ByteArray {
+    ) {
         var lastError: Throwable? = null
+        var activeUrl = url
+        var triedMutedFallback = false
         var sendOriginHeaders = true
         for (attempt in 1..maxAttempts) {
             coroutineContext.ensureActive()
             var reportedOnAttempt = 0L
             try {
                 val baseReq = if (isHls) {
-                    buildHlsRequest(url, noCache = false, includeOriginReferer = sendOriginHeaders)
+                    buildHlsRequest(activeUrl, noCache = false, includeOriginReferer = sendOriginHeaders)
                 } else {
                     Request.Builder()
-                        .url(url)
+                        .url(activeUrl)
                         .header("User-Agent", KickWebResolver.CHROME_UA)
                         .build()
                 }
@@ -931,10 +1037,19 @@ class ChunkedDownloadEngine(private val context: Context) {
                 val req = reqBuilder.build()
                 client.newCall(req).execute().use { resp ->
                     if (resp.code == 403 && isHls && sendOriginHeaders && attempt < maxAttempts) {
-                        // Retry without Origin/Referer for strict IVS / CloudFront signed CDNs
                         sendOriginHeaders = false
                         delay(250L)
                         return@use
+                    }
+                    if ((resp.code == 403 || resp.code == 404) && !triedMutedFallback) {
+                        val mutedUrl = DownloadRules.twitchMutedFallbackUrl(activeUrl)
+                        if (mutedUrl != null && mutedUrl != activeUrl) {
+                            triedMutedFallback = true
+                            activeUrl = mutedUrl
+                            sendOriginHeaders = true
+                            delay(150L)
+                            return@use
+                        }
                     }
                     if (resp.code == 401 || resp.code == 403 || resp.code == 404 || resp.code == 410) {
                         throw NonRetryableHttpException(resp.code, "HTTP ${resp.code} while downloading stream chunk.")
@@ -943,30 +1058,33 @@ class ChunkedDownloadEngine(private val context: Context) {
                         error("HTTP ${resp.code} while downloading stream chunk.")
                     }
                     val body = resp.body ?: error("Empty response body.")
-                    val contentLen = body.contentLength()
-                    val initialCap = if (contentLen in 1L..(32L * 1024L * 1024L)) contentLen.toInt() else 64 * 1024
-                    val out = ByteArrayOutputStream(initialCap)
                     val buf = ByteArray(64 * 1024)
                     body.byteStream().use { input ->
-                        while (true) {
-                            coroutineContext.ensureActive()
-                            val read = input.read(buf)
-                            if (read == -1) break
-                            out.write(buf, 0, read)
-                            reportedOnAttempt += read
-                            onBytesRead?.invoke(read.toLong())
+                        BufferedOutputStream(FileOutputStream(destFile, false), 128 * 1024).use { output ->
+                            while (true) {
+                                coroutineContext.ensureActive()
+                                val read = input.read(buf)
+                                if (read == -1) break
+                                output.write(buf, 0, read)
+                                reportedOnAttempt += read
+                                onBytesRead?.invoke(read.toLong())
+                            }
+                            output.flush()
                         }
                     }
-                    return out.toByteArray()
+                    return
                 }
             } catch (e: NonRetryableHttpException) {
                 if (reportedOnAttempt > 0L) onBytesRead?.invoke(-reportedOnAttempt)
+                destFile.delete()
                 throw e
             } catch (e: kotlinx.coroutines.CancellationException) {
                 if (reportedOnAttempt > 0L) onBytesRead?.invoke(-reportedOnAttempt)
+                destFile.delete()
                 throw e
             } catch (e: Throwable) {
                 if (reportedOnAttempt > 0L) onBytesRead?.invoke(-reportedOnAttempt)
+                destFile.delete()
                 lastError = e
                 if (attempt < maxAttempts) {
                     val backoffMs = (600L * (1L shl (attempt - 1))).coerceAtMost(6_000L)
@@ -975,6 +1093,31 @@ class ChunkedDownloadEngine(private val context: Context) {
             }
         }
         throw (lastError ?: IllegalStateException("Network error while downloading segment."))
+    }
+
+    private suspend fun downloadBytesWithRetry(
+        url: String,
+        isHls: Boolean,
+        maxAttempts: Int = 5,
+        requestTag: String? = null,
+        byteRangeHeader: String? = null,
+        onBytesRead: ((Long) -> Unit)? = null
+    ): ByteArray {
+        val tmp = File(tempDir, "init_${System.nanoTime()}.tmp")
+        return try {
+            downloadSegmentToFileWithFallback(
+                url = url,
+                destFile = tmp,
+                isHls = isHls,
+                maxAttempts = maxAttempts,
+                requestTag = requestTag,
+                byteRangeHeader = byteRangeHeader,
+                onBytesRead = onBytesRead
+            )
+            tmp.readBytes()
+        } finally {
+            tmp.delete()
+        }
     }
 
     private suspend fun convertAndSaveHlsPart(
@@ -1647,16 +1790,23 @@ class ChunkedDownloadEngine(private val context: Context) {
                 put(MediaStore.Video.Media.IS_PENDING, 1)
             }
             val uri = resolver.insert(MediaStore.Video.Media.EXTERNAL_CONTENT_URI, values)
-                ?: return tempFile.absolutePath
-            resolver.openOutputStream(uri)?.use { out ->
-                FileInputStream(tempFile).use { input ->
-                    input.copyTo(out, bufferSize = ioBufferSize)
+                ?: error("Could not create MediaStore entry for $displayName. Check available storage space.")
+            try {
+                val outStream = resolver.openOutputStream(uri)
+                    ?: error("Could not open output stream for $displayName. Check available storage space.")
+                outStream.use { out ->
+                    FileInputStream(tempFile).use { input ->
+                        input.copyTo(out, bufferSize = ioBufferSize)
+                    }
                 }
+                values.clear()
+                values.put(MediaStore.Video.Media.IS_PENDING, 0)
+                resolver.update(uri, values, null, null)
+                uri.toString()
+            } catch (e: Throwable) {
+                runCatching { resolver.delete(uri, null, null) }
+                throw e
             }
-            values.clear()
-            values.put(MediaStore.Video.Media.IS_PENDING, 0)
-            resolver.update(uri, values, null, null)
-            uri.toString()
         } else {
             val outDir = File(context.getExternalFilesDir(Environment.DIRECTORY_MOVIES), "ClipForge")
                 .apply { mkdirs() }

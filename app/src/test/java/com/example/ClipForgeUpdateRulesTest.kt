@@ -363,4 +363,67 @@ class ClipForgeUpdateRulesTest {
             store.clearJob(testJobId)
         }
     }
+
+    @Test
+    fun `twitch muted fallback swaps unmuted chunk url safely`() {
+        val unmuted = "https://d2vjef5jvl6bfs.cloudfront.net/vod99/chunked/42-unmuted.ts?token=abc"
+        assertEquals(
+            "https://d2vjef5jvl6bfs.cloudfront.net/vod99/chunked/42-muted.ts?token=abc",
+            DownloadRules.twitchMutedFallbackUrl(unmuted)
+        )
+        assertNull(DownloadRules.twitchMutedFallbackUrl("https://cdn.example.com/vod99/chunked/42.ts"))
+    }
+
+    @Test
+    fun `nine hour VOD computes full part count far beyond 5 parts`() {
+        val nineHoursSec = 9.0 * 3600.0 // 32,400s
+        val totalBytesAt8Mbps = 32_400_000_000L
+
+        // 30-minute Time Cut parts -> 18 parts (never stuck at 5!)
+        val timeParts = DownloadRules.computeEstimatedParts(
+            cutMode = CutMode.TIME,
+            totalDurationSeconds = nineHoursSec,
+            totalEstimatedBytes = totalBytesAt8Mbps,
+            maxPartBytes = 1000L * 1024L * 1024L,
+            splitSeconds = 1800.0
+        )
+        assertEquals(18, timeParts)
+
+        // 1 GB Size Split parts -> 31 parts (never stuck at 5!)
+        val sizeParts = DownloadRules.computeEstimatedParts(
+            cutMode = CutMode.SIZE,
+            totalDurationSeconds = nineHoursSec,
+            totalEstimatedBytes = totalBytesAt8Mbps,
+            maxPartBytes = 1000L * 1024L * 1024L,
+            splitSeconds = 0.0
+        )
+        assertTrue("Expected > 25 parts for 32.4 GB / 1 GB, got $sizeParts", sizeParts >= 30)
+
+        val summary = DownloadRules.formatSegmentSummary(
+            doneSegments = 3240,
+            totalSegments = 3240,
+            playlistSeconds = nineHoursSec,
+            skippedSegments = 2
+        )
+        assertEquals("3240/3240 segs • 9:00:00 • 2 muted/skipped", summary)
+    }
+
+    @Test
+    fun `nine hour VOD playlist with 3240 segments slices cleanly past part 5`() {
+        val segments = (0 until 3240).map { i ->
+            "https://d2vjef5jvl6bfs.cloudfront.net/vod9h/chunked/$i.ts"
+        }
+        // Simulate stopping after 5 × 30m parts (900 segments = 2.5 hours)
+        val lastFinishedKey = DownloadRules.canonicalSegmentKey(segments[899])
+        val remaining = DownloadRules.slicePendingSegmentsFast(
+            segments = segments,
+            lastSegmentKey = lastFinishedKey,
+            seenKeys = emptySet(),
+            urlOf = { it }
+        )
+        // Must continue with all remaining 2,340 segments (6.5 hours left!)
+        assertEquals(2340, remaining.size)
+        assertEquals("https://d2vjef5jvl6bfs.cloudfront.net/vod9h/chunked/900.ts", remaining.first())
+        assertEquals("https://d2vjef5jvl6bfs.cloudfront.net/vod9h/chunked/3239.ts", remaining.last())
+    }
 }
