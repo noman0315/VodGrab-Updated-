@@ -508,6 +508,16 @@ object DownloadRules {
     }
 
     /**
+     * Returns true when a record shows QUEUED ("Waiting slot") in the database
+     * but has neither an active coroutine nor an entry in the pending queue.
+     */
+    fun isOrphanedQueuedJob(
+        statusIsQueued: Boolean,
+        hasRunningJob: Boolean,
+        isInPendingQueue: Boolean
+    ): Boolean = statusIsQueued && !hasRunningJob && !isInPendingQueue
+
+    /**
      * On Twitch VODs, DMCA-muted segments often switch between "-unmuted.ts" and "-muted.ts".
      * Returns the sibling fallback URL when a chunk URL matches that pattern, or null otherwise.
      */

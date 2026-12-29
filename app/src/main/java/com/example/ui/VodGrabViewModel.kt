@@ -153,6 +153,7 @@ class VodGrabViewModel(application: Application) : AndroidViewModel(application)
     )
 
     private val activeJobs = mutableMapOf<Long, Job>()
+    private val jobGenerations = mutableMapOf<Long, Long>()
     private val pausedJobIds = mutableMapOf<Long, Boolean>()
     private val queuedOrder = ArrayDeque<Long>()
     private val jobConfigs = mutableMapOf<Long, JobLaunchConfig>()
@@ -530,8 +531,18 @@ class VodGrabViewModel(application: Application) : AndroidViewModel(application)
         }
     }
 
+    private fun bumpGeneration(id: Long): Long {
+        val next = (jobGenerations[id] ?: 0L) + 1L
+        jobGenerations[id] = next
+        return next
+    }
+
+    private fun isCurrentGeneration(id: Long, gen: Long): Boolean = jobGenerations[id] == gen
+
     private fun launchDownloadJob(config: JobLaunchConfig) {
         val id = config.record.id
+        val generation = bumpGeneration(id)
+        activeJobs.remove(id)?.cancel()
         val job = viewModelScope.launch {
             var latest = config.record.copy(
                 statusName = DownloadStatus.RESOLVING.name,
@@ -613,6 +624,7 @@ class VodGrabViewModel(application: Application) : AndroidViewModel(application)
                         },
                         updatedAt = System.currentTimeMillis()
                     )
+                    if (!isCurrentGeneration(id, generation)) return@downloadWithSplitting
                     dao.update(latest)
                 }
             }
@@ -621,7 +633,7 @@ class VodGrabViewModel(application: Application) : AndroidViewModel(application)
             // Automatically refresh expired signed stream tokens (HTTP 401/403/410) for BOTH fresh and
             // resumed long downloads — clearing exactVariantUrl so the fresh playlist is actually used!
             var refreshCount = 0
-            while (refreshCount < 2) {
+            while (refreshCount < 2 && isCurrentGeneration(id, generation)) {
                 val ex = result.exceptionOrNull()
                 if (ex is ChunkedDownloadEngine.NonRetryableHttpException &&
                     (ex.code == 401 || ex.code == 403 || ex.code == 410)
@@ -629,7 +641,7 @@ class VodGrabViewModel(application: Application) : AndroidViewModel(application)
                     refreshCount++
                     val freshInfo = resolver.resolvePreview(config.record.sourceUrl).getOrNull()
                     val freshUrl = freshInfo?.streamUrl?.takeIf { it.isNotBlank() }
-                    if (freshUrl != null) {
+                    if (freshUrl != null && isCurrentGeneration(id, generation)) {
                         latest = latest.copy(streamUrl = freshUrl, updatedAt = System.currentTimeMillis())
                         dao.update(latest)
                         // Resume from saved checkpoint with cleared exactVariantUrl so engine resolves freshUrl!
@@ -642,6 +654,10 @@ class VodGrabViewModel(application: Application) : AndroidViewModel(application)
                     }
                 }
                 break
+            }
+
+            if (!isCurrentGeneration(id, generation)) {
+                return@launch
             }
 
             result.onSuccess { done ->
@@ -694,12 +710,15 @@ class VodGrabViewModel(application: Application) : AndroidViewModel(application)
                         "${done.partsCompleted} MP4 part(s)$segDetail • Freed ${Formatters.formatBytes(done.tempReclaimedBytes)} temp.$finalNote"
                 )
             }.onFailure { err ->
+                if (!isCurrentGeneration(id, generation)) return@onFailure
                 when (err) {
                     is kotlinx.coroutines.CancellationException -> {
                         if (pausedJobIds[id] == true) {
                             dao.update(
                                 latest.copy(
                                     statusName = DownloadStatus.PAUSED.name,
+                                    speedBytesPerSec = 0L,
+                                    etaSeconds = -1L,
                                     updatedAt = System.currentTimeMillis()
                                 )
                             )
@@ -707,6 +726,8 @@ class VodGrabViewModel(application: Application) : AndroidViewModel(application)
                             dao.update(
                                 latest.copy(
                                     statusName = DownloadStatus.CANCELLED.name,
+                                    speedBytesPerSec = 0L,
+                                    etaSeconds = -1L,
                                     errorMessage = if (latest.savedBytes > 0L) "Stopped — checkpoint saved. Tap Resume to continue." else "Cancelled by user.",
                                     updatedAt = System.currentTimeMillis()
                                 )
@@ -737,20 +758,22 @@ class VodGrabViewModel(application: Application) : AndroidViewModel(application)
                 refreshTempCacheSize()
             }
 
-            activeJobs.remove(id)
-            if (pausedJobIds[id] != true) {
-                pausedJobIds.remove(id)
+            if (isCurrentGeneration(id, generation)) {
+                activeJobs.remove(id)
+                if (pausedJobIds[id] != true) {
+                    pausedJobIds.remove(id)
+                }
+                dispatchQueuedJobs()
             }
-            dispatchQueuedJobs()
         }
         activeJobs[id] = job
     }
 
     fun retryDownload(record: DownloadRecord) {
+        val retryGen = bumpGeneration(record.id)
         pausedJobIds.remove(record.id)
         downloadEngine.cancelJobCalls(record.id)
-        activeJobs[record.id]?.cancel()
-        activeJobs.remove(record.id)
+        activeJobs.remove(record.id)?.cancel()
         queuedOrder.remove(record.id)
         viewModelScope.launch {
             val pct = (record.progress * 100f).toInt().coerceIn(0, 99)
@@ -763,12 +786,13 @@ class VodGrabViewModel(application: Application) : AndroidViewModel(application)
                 )
             )
             emitMessage(
-                if (hasCheckpoint) "Queued to resume from $pct%…" else "Queued to reconnect…"
+                if (hasCheckpoint) "Resuming from $pct%…" else "Reconnecting…"
             )
 
             val currentSettings = settings.value
             val cachedStream = record.streamUrl?.takeIf { it.isNotBlank() }
             val initialStream = cachedStream ?: resolver.resolvePreview(record.sourceUrl).getOrNull()?.streamUrl
+            if (!isCurrentGeneration(record.id, retryGen)) return@launch
             if (initialStream.isNullOrBlank()) {
                 dao.update(
                     record.copy(
@@ -817,29 +841,31 @@ class VodGrabViewModel(application: Application) : AndroidViewModel(application)
     }
 
     fun togglePauseResume(record: DownloadRecord) {
-        val currentlyPaused = pausedJobIds[record.id] == true || record.status == DownloadStatus.PAUSED
+        val isOrphanedQueued = DownloadRules.isOrphanedQueuedJob(
+            statusIsQueued = record.status == DownloadStatus.QUEUED,
+            hasRunningJob = activeJobs.containsKey(record.id),
+            isInPendingQueue = queuedOrder.contains(record.id)
+        )
+        val currentlyPaused = pausedJobIds[record.id] == true ||
+            record.status == DownloadStatus.PAUSED ||
+            isOrphanedQueued
+
         if (currentlyPaused) {
-            pausedJobIds[record.id] = false
-            viewModelScope.launch {
-                val updated = record.copy(
+            // Always relaunch cleanly via retryDownload so a cancelling coroutine can never
+            // leave this job stuck in "Waiting slot" (QUEUED).
+            retryDownload(
+                record.copy(
                     statusName = DownloadStatus.QUEUED.name,
                     updatedAt = System.currentTimeMillis()
                 )
-                dao.update(updated)
-                if (activeJobs.containsKey(record.id)) {
-                    emitMessage("Download resumed.")
-                } else {
-                    retryDownload(updated)
-                }
-            }
+            )
         } else {
+            bumpGeneration(record.id)
             pausedJobIds[record.id] = true
-            // Release concurrency slot & abort active HTTP sockets immediately so other jobs get full speed!
-            if (record.status == DownloadStatus.QUEUED) {
-                queuedOrder.remove(record.id)
-            }
+            // Immediately release the concurrency slot BEFORE calling dispatchQueuedJobs()!
+            queuedOrder.remove(record.id)
+            activeJobs.remove(record.id)?.cancel()
             downloadEngine.cancelJobCalls(record.id)
-            activeJobs[record.id]?.cancel()
             viewModelScope.launch {
                 dao.update(
                     record.copy(
@@ -849,18 +875,18 @@ class VodGrabViewModel(application: Application) : AndroidViewModel(application)
                         updatedAt = System.currentTimeMillis()
                     )
                 )
-                emitMessage("Download paused — bandwidth freed.")
+                emitMessage("Download paused — slot freed.")
                 dispatchQueuedJobs()
             }
         }
     }
 
     fun cancelDownload(record: DownloadRecord) {
+        bumpGeneration(record.id)
         pausedJobIds.remove(record.id)
         queuedOrder.remove(record.id)
+        activeJobs.remove(record.id)?.cancel()
         downloadEngine.cancelJobCalls(record.id)
-        activeJobs[record.id]?.cancel()
-        activeJobs.remove(record.id)
         viewModelScope.launch {
             dao.update(
                 record.copy(
@@ -878,12 +904,12 @@ class VodGrabViewModel(application: Application) : AndroidViewModel(application)
     }
 
     fun deleteRecord(record: DownloadRecord) {
+        bumpGeneration(record.id)
         pausedJobIds.remove(record.id)
         queuedOrder.remove(record.id)
         jobConfigs.remove(record.id)
+        activeJobs.remove(record.id)?.cancel()
         downloadEngine.cancelJobCalls(record.id)
-        activeJobs[record.id]?.cancel()
-        activeJobs.remove(record.id)
         downloadEngine.clearJobCheckpoint(record.id)
         viewModelScope.launch {
             dao.deleteById(record.id)
@@ -1053,10 +1079,10 @@ class VodGrabViewModel(application: Application) : AndroidViewModel(application)
         queuedOrder.clear()
         val ids = activeJobs.keys.toList()
         ids.forEach { id ->
+            bumpGeneration(id)
             pausedJobIds.remove(id)
+            activeJobs.remove(id)?.cancel()
             downloadEngine.cancelJobCalls(id)
-            activeJobs[id]?.cancel()
-            activeJobs.remove(id)
         }
         DownloadForegroundService.stop(getApplication())
         viewModelScope.launch {

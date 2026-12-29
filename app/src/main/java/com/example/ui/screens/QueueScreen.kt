@@ -478,10 +478,11 @@ private fun DownloadRecordCard(
                                 .size(36.dp)
                                 .testTag("pause_resume_button_${record.id}")
                         ) {
+                            val showPlayIcon = isPaused || record.status == DownloadStatus.QUEUED
                             Icon(
-                                imageVector = if (isPaused) Icons.Rounded.PlayArrow else Icons.Rounded.Pause,
-                                contentDescription = if (isPaused) "Resume download" else "Pause download",
-                                tint = if (isPaused) ReclaimedEmerald else ElectricCyan
+                                imageVector = if (showPlayIcon) Icons.Rounded.PlayArrow else Icons.Rounded.Pause,
+                                contentDescription = if (showPlayIcon) "Resume download" else "Pause download",
+                                tint = if (showPlayIcon) ReclaimedEmerald else ElectricCyan
                             )
                         }
                         IconButton(onClick = onCancel, modifier = Modifier.size(36.dp)) {

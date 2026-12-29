@@ -426,4 +426,32 @@ class ClipForgeUpdateRulesTest {
         assertEquals("https://d2vjef5jvl6bfs.cloudfront.net/vod9h/chunked/900.ts", remaining.first())
         assertEquals("https://d2vjef5jvl6bfs.cloudfront.net/vod9h/chunked/3239.ts", remaining.last())
     }
+
+    @Test
+    fun `orphaned queued job detector catches stuck waiting slot items`() {
+        // Stuck: DB says QUEUED, no running coroutine, not in pending queue
+        assertTrue(
+            DownloadRules.isOrphanedQueuedJob(
+                statusIsQueued = true,
+                hasRunningJob = false,
+                isInPendingQueue = false
+            )
+        )
+        // Normal waiting item in queue
+        assertTrue(
+            !DownloadRules.isOrphanedQueuedJob(
+                statusIsQueued = true,
+                hasRunningJob = false,
+                isInPendingQueue = true
+            )
+        )
+        // Actively running item
+        assertTrue(
+            !DownloadRules.isOrphanedQueuedJob(
+                statusIsQueued = true,
+                hasRunningJob = true,
+                isInPendingQueue = false
+            )
+        )
+    }
 }
